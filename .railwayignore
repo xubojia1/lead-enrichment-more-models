@@ -1,0 +1,11 @@
+# Files to ignore when deploying to Railway
+processing_output.log
+processing_errors.log
+*.csv
+!requirements.txt
+__pycache__/
+*.pyc
+*.pyo
+.python-version
+.env
+.DS_Store

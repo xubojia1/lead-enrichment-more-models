@@ -1,0 +1,614 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Script to add "Specific Industry" and "Industry Category" columns to CSV
+using OpenRouter API with cost tracking and detailed progress logging.
+"""
+
+import pandas as pd
+import requests
+import time
+import json
+import os
+from datetime import datetime, timedelta
+from typing import Tuple, Optional
+
+# Try to load environment variables (for Railway/deployment)
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass  # dotenv not required
+
+# ==============================
+# CONFIGURATION
+# ==============================
+
+# Configuration - can be overridden by environment variables
+# This allows multiple deployments to process different CSV files simultaneously
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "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")
+MODEL = os.getenv("MODEL", "openai/gpt-4o-mini")  # Cost-effective model, can be changed
+
+# CSV file paths - Set via environment variables for multiple deployments
+# Default paths (for local testing)
+DEFAULT_INPUT_CSV = "leads_part_012_OK_ONLY_MILLIONVERIFIER.COM (Success).csv"
+DEFAULT_OUTPUT_CSV = "leads_part_012_OK_ONLY_MILLIONVERIFIER.COM (Success)_with_industries.csv"
+
+# Check for Railway volume path first, then environment variable, then default
+VOLUME_PATH = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "/data")
+if os.path.exists(VOLUME_PATH):
+    # CSV files are in Railway volume
+    INPUT_CSV = os.getenv("INPUT_CSV", os.path.join(VOLUME_PATH, DEFAULT_INPUT_CSV))
+    OUTPUT_CSV = os.getenv("OUTPUT_CSV", os.path.join(VOLUME_PATH, DEFAULT_OUTPUT_CSV.replace(".csv", "_with_industries.csv")))
+else:
+    # Use environment variables or defaults (for local/other deployments)
+    INPUT_CSV = os.getenv("INPUT_CSV", DEFAULT_INPUT_CSV)
+    OUTPUT_CSV = os.getenv("OUTPUT_CSV", DEFAULT_OUTPUT_CSV.replace(".csv", "_with_industries.csv"))
+
+ERROR_LOG = os.getenv("ERROR_LOG", "processing_errors.log")  # Log file for errors
+REQUEST_DELAY_SECONDS = 0.5  # Rate limiting
+SAVE_EVERY_N_ROWS = 25  # Save checkpoint every N rows (more frequent for large files)
+DEBUG_MODE = False  # Set to True to print first API response for cost verification
+TEST_MODE = False  # Set to True to process only first N rows for testing
+TEST_ROWS = 10  # Number of rows to process in test mode
+RESUME_MODE = True  # Set to True to resume from existing output file
+
+# Module-level flag for debug printing
+_debug_printed = False
+
+# Industry categories list for the prompt
+INDUSTRY_CATEGORIES = """Accounting & Bookkeeping
+Banking & Credit Unions
+Financial Services
+Investment Banking & Private Equity
+Venture Capital & Startups
+Insurance
+Legal Services & Law Firms
+Consulting & Management Consulting
+Real Estate
+Property Management
+Mortgage & Title Services
+Construction
+General Contracting
+Architecture & Planning
+Engineering
+Building Materials & Supplies
+Home Improvement & Remodeling
+Roofing
+Flooring
+Painting
+Landscaping
+Lawn Care
+Plumbing
+HVAC
+Electrical Services
+Property Maintenance & Cleaning Services
+Interior Design & Home Decor
+Manufacturing
+Industrial Equipment & Machinery
+Aerospace & Aviation
+Chemicals & Plastics
+Metals, Mining & Fabrication
+Oil, Gas & Energy
+Renewables & Environmental Services
+Utilities & Waste Management
+Wholesale & Distribution
+Retail
+E-Commerce
+Apparel, Fashion & Textiles
+Furniture, Home Goods & Appliances
+Food & Beverage Production
+Restaurants, Bars & Cafes
+Grocery & Supermarkets
+Beauty, Cosmetics & Personal Care
+Jewelry, Luxury & Accessories
+Sporting Goods, Outdoors & Recreation
+Information Technology & Services
+Computer Hardware & Electronics
+Software & SaaS
+Cybersecurity
+Telecommunications & Wireless
+Internet & Online Media
+E-Learning & Education Technology
+Artificial Intelligence, Data & Automation
+Web Design, Hosting & Digital Infrastructure
+Gaming, Animation & Virtual Reality
+Marketing & Advertising
+Public Relations & Communications
+Market Research & Analytics
+Design, Branding & Creative Agencies
+Photography & Videography
+Media, Broadcasting & Publishing
+Printing & Packaging
+Events, Trade Shows & Promotions
+Arts, Culture & Entertainment
+Music, Film & Performing Arts
+Hospitals & Health Care Systems
+Medical Practices
+Mental Health & Counseling
+Physical Therapy & Rehabilitation
+Fitness, Wellness & Nutrition
+Pharmaceuticals & Biotechnology
+Medical Devices & Equipment
+Alternative Medicine & Holistic Care
+Veterinary & Animal Health
+Senior Care, Nursing Homes & Assisted Living
+K-12 Education
+Higher Education & Universities
+Tutoring, Training & Certification
+Nonprofit & Charitable Organizations
+Religious Institutions
+Civic, Community & Social Services
+Government Administration
+Public Safety, Fire & Law Enforcement
+Military & Defense
+International Affairs & Embassies
+Logistics, Supply Chain & Warehousing
+Trucking, Freight & Shipping
+Airlines, Aviation & Aerospace
+Automotive Services
+Public Transit, Taxi & Ride-Sharing
+Maritime, Ports & Shipbuilding
+Travel Agencies & Tour Operators
+Hospitality, Hotels & Resorts
+Restaurants & Catering
+Entertainment Venues, Theaters & Recreation
+Agriculture & Farming
+Food Production & Processing
+Fisheries, Ranching & Livestock
+Forestry, Paper & Wood Products
+Environmental Consulting & Sustainability
+Waste & Recycling Services
+Landscaping & Outdoor Services
+Staffing, Recruiting & HR Services
+Security, Investigations & Safety
+Small Business"""
+
+# ==============================
+# PROMPT TEMPLATES
+# ==============================
+
+SPECIFIC_INDUSTRY_PROMPT = """Take the company's overview {company_description} and find what's their specific industry. 
+
+Keep it specific but also accurate. if you don't know the specific and accurate industry, the go a bit broader and more generic.
+
+Keep it 2-5 words.
+
+Make sure to use their own words and term and the way they present themselves."""
+
+INDUSTRY_CATEGORY_PROMPT = """Review the company's overview carefully {company_description}, then assign it to the single most relevant category from the list below.
+
+Consider all options before making your selection and choose the one that best fits the company's primary business focus.
+
+{industry_categories}
+
+**The output should be just the exact industry from the list above, nothing besides it."""
+
+# ==============================
+# API FUNCTIONS
+# ==============================
+
+def call_openrouter_api(prompt: str, api_key: str, model: str) -> Tuple[Optional[str], dict, Optional[float]]:
+    """
+    Call OpenRouter API and return response content, usage info, and cost.
+    
+    Returns:
+        (content, usage_dict, cost)
+    """
+    url = "https://openrouter.ai/api/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://github.com",  # Optional but recommended
+        "X-Title": "Industry Classification"  # Optional but recommended
+    }
+    
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "user", "content": prompt}
+        ],
+        "temperature": 0.3,  # Lower temperature for more consistent results
+        "max_tokens": 100  # Should be enough for our use case
+    }
+    
+    try:
+        response = requests.post(url, headers=headers, json=payload, timeout=60)
+        response.raise_for_status()
+        
+        data = response.json()
+        
+        # Debug: Print first API response to verify pricing structure
+        global _debug_printed
+        if DEBUG_MODE and not _debug_printed:
+            print("    🔍 DEBUG: First API Response Structure:")
+            print(f"    Response keys: {list(data.keys())}")
+            if "usage" in data:
+                print(f"    Usage: {json.dumps(data['usage'], indent=6)}")
+            print(f"    Response headers (relevant):")
+            relevant_headers = {k: v for k, v in response.headers.items() 
+                              if 'openrouter' in k.lower() or 'cost' in k.lower() or 'x-' in k.lower()}
+            for k, v in relevant_headers.items():
+                print(f"      {k}: {v}")
+            _debug_printed = True
+        
+        # Extract content
+        content = data["choices"][0]["message"]["content"].strip()
+        
+        # Extract usage information
+        usage = data.get("usage", {})
+        prompt_tokens = usage.get("prompt_tokens", 0)
+        completion_tokens = usage.get("completion_tokens", 0)
+        
+        # Get cost from API response (most accurate)
+        # OpenRouter includes cost directly in the usage object
+        cost = usage.get("cost", None)
+        
+        # If cost not in usage, try response headers
+        if cost is None and hasattr(response, 'headers'):
+            cost_header = response.headers.get('X-OpenRouter-Cost', None)
+            if cost_header:
+                try:
+                    cost = float(cost_header)
+                except:
+                    pass
+        
+        # Fallback: calculate based on standard rates if cost not provided
+        # For gpt-4o-mini: $0.15 per 1M input tokens, $0.60 per 1M output tokens
+        if cost is None:
+            input_cost_per_1m = 0.15  # Adjust based on model
+            output_cost_per_1m = 0.60  # Adjust based on model
+            
+            cost = (
+                (prompt_tokens / 1_000_000) * input_cost_per_1m +
+                (completion_tokens / 1_000_000) * output_cost_per_1m
+            )
+        
+        usage_info = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens
+        }
+        
+        return content, usage_info, cost
+        
+    except requests.exceptions.RequestException as e:
+        print(f"    ❌ API Error: {e}")
+        return None, {}, None
+    except KeyError as e:
+        print(f"    ❌ Response parsing error: {e}")
+        print(f"    Response: {json.dumps(data, indent=2)}")
+        return None, {}, None
+    except Exception as e:
+        print(f"    ❌ Unexpected error: {e}")
+        return None, {}, None
+
+
+def get_specific_industry(company_description: str, api_key: str, model: str) -> Tuple[Optional[str], dict, Optional[float]]:
+    """Get specific industry classification."""
+    prompt = SPECIFIC_INDUSTRY_PROMPT.format(company_description=company_description or "")
+    return call_openrouter_api(prompt, api_key, model)
+
+
+def get_industry_category(company_description: str, api_key: str, model: str) -> Tuple[Optional[str], dict, Optional[float]]:
+    """Get industry category classification."""
+    prompt = INDUSTRY_CATEGORY_PROMPT.format(
+        company_description=company_description or "",
+        industry_categories=INDUSTRY_CATEGORIES
+    )
+    return call_openrouter_api(prompt, api_key, model)
+
+
+# ==============================
+# MAIN PROCESSING
+# ==============================
+
+def log_error(message: str, row_num: int = None, error_type: str = "ERROR"):
+    """Log error to both console and error log file."""
+    timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    log_msg = f"[{timestamp}] [{error_type}]"
+    if row_num:
+        log_msg += f" Row {row_num}:"
+    log_msg += f" {message}"
+    
+    print(f"   ⚠️  {log_msg}")
+    
+    try:
+        with open(ERROR_LOG, 'a', encoding='utf-8') as f:
+            f.write(log_msg + '\n')
+    except Exception as e:
+        print(f"   ⚠️  Could not write to error log: {e}")
+
+
+def check_resume(df: pd.DataFrame) -> int:
+    """Check if output file exists and return starting row index."""
+    if not RESUME_MODE or not os.path.exists(OUTPUT_CSV):
+        return 0
+    
+    try:
+        print(f"📂 Found existing output file: {OUTPUT_CSV}")
+        existing_df = pd.read_csv(OUTPUT_CSV)
+        
+        # Check if columns exist
+        if "Specific Industry" not in existing_df.columns or "Industry Category" not in existing_df.columns:
+            print("   ⚠️  Output file exists but missing required columns. Starting from beginning.")
+            return 0
+        
+        # Find last processed row (has non-empty values)
+        last_processed = -1
+        for idx in range(len(existing_df)):
+            si = str(existing_df.at[idx, "Specific Industry"]).strip()
+            ic = str(existing_df.at[idx, "Industry Category"]).strip()
+            if si and si not in ["", "ERROR", "nan"] and ic and ic not in ["", "ERROR", "nan"]:
+                last_processed = idx
+        
+        if last_processed >= 0:
+            start_row = last_processed + 1
+            print(f"   ✅ Found {last_processed + 1} already processed rows")
+            print(f"   📍 Resuming from row {start_row + 1}")
+            
+            # Copy existing data
+            if len(existing_df) == len(df):
+                df["Specific Industry"] = existing_df["Specific Industry"]
+                df["Industry Category"] = existing_df["Industry Category"]
+            else:
+                print("   ⚠️  Row count mismatch. Starting from beginning.")
+                return 0
+            
+            return start_row
+        else:
+            print("   ⚠️  No processed rows found. Starting from beginning.")
+            return 0
+            
+    except Exception as e:
+        log_error(f"Error checking resume file: {e}", error_type="RESUME_ERROR")
+        return 0
+
+
+def main():
+    print("=" * 80)
+    print("INDUSTRY CLASSIFICATION PROCESSOR")
+    print("=" * 80)
+    print(f"Start time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"Input file: {INPUT_CSV}")
+    print(f"Output file: {OUTPUT_CSV}")
+    print(f"Model: {MODEL}")
+    if TEST_MODE:
+        print(f"🧪 TEST MODE: Processing only first {TEST_ROWS} rows")
+    if RESUME_MODE:
+        print(f"🔄 RESUME MODE: Will resume from existing output if found")
+    print("=" * 80)
+    print()
+    
+    # Initialize error log
+    if os.path.exists(ERROR_LOG):
+        print(f"📝 Appending to existing error log: {ERROR_LOG}")
+    else:
+        with open(ERROR_LOG, 'w', encoding='utf-8') as f:
+            f.write(f"Error log started at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+        print(f"📝 Created error log: {ERROR_LOG}")
+    print()
+    
+    # Load CSV
+    print(f"📂 Loading CSV file: {INPUT_CSV}")
+    try:
+        df = pd.read_csv(INPUT_CSV)
+        total_rows = len(df)
+        print(f"✅ Loaded {total_rows:,} rows")
+    except Exception as e:
+        print(f"❌ Error loading CSV: {e}")
+        log_error(f"Failed to load CSV: {e}", error_type="FATAL")
+        return
+    
+    # Check if company_description column exists
+    if "company_description" not in df.columns:
+        print("❌ Error: 'company_description' column not found in CSV")
+        print(f"Available columns: {', '.join(df.columns)}")
+        log_error("company_description column not found", error_type="FATAL")
+        return
+    
+    # Initialize new columns
+    if "Specific Industry" not in df.columns:
+        df["Specific Industry"] = ""
+    if "Industry Category" not in df.columns:
+        df["Industry Category"] = ""
+    
+    # Check for resume
+    start_idx = check_resume(df)
+    
+    # Apply test mode limit
+    if TEST_MODE:
+        df = df.iloc[:TEST_ROWS].copy()
+        total_rows = len(df)
+        print(f"🧪 TEST MODE: Limited to {total_rows} rows")
+        print()
+    
+    # Calculate rows to process
+    rows_to_process = total_rows - start_idx
+    print(f"📊 Processing {rows_to_process:,} rows (starting from row {start_idx + 1})")
+    print()
+    
+    # Cost tracking
+    total_cost = 0.0
+    total_prompt_tokens = 0
+    total_completion_tokens = 0
+    processed_rows = 0
+    error_rows = []
+    
+    print()
+    print("🚀 Starting processing...")
+    print("-" * 80)
+    
+    # Process each row
+    start_time = datetime.now()
+    last_checkpoint_time = start_time
+    
+    for idx in range(start_idx, len(df)):
+        row_num = idx + 1
+        row = df.iloc[idx]
+        company_description = str(row.get("company_description", "")).strip()
+        
+        # Skip if company_description is empty
+        if not company_description or company_description.lower() in ["nan", "none", ""]:
+            if row_num % 100 == 0 or row_num <= start_idx + 10:  # Print every 100th skip or first 10
+                print(f"⏭️  Row {row_num}/{total_rows}: Skipping (empty company_description)")
+            df.at[idx, "Specific Industry"] = ""
+            df.at[idx, "Industry Category"] = ""
+            continue
+        
+        # Calculate progress and time estimates
+        elapsed = datetime.now() - start_time
+        progress_pct = ((row_num - start_idx) / rows_to_process * 100) if rows_to_process > 0 else 0
+        
+        if row_num > start_idx:
+            avg_time_per_row = elapsed.total_seconds() / (row_num - start_idx)
+            remaining_rows = rows_to_process - (row_num - start_idx)
+            eta_seconds = avg_time_per_row * remaining_rows
+            eta = timedelta(seconds=int(eta_seconds))
+        else:
+            eta = timedelta(0)
+        
+        print()
+        print(f"📊 Row {row_num:,}/{total_rows:,} ({progress_pct:.1f}%)")
+        print(f"   Company: {row.get('company_name', 'N/A')}")
+        print(f"   Description length: {len(company_description)} chars")
+        if row_num > start_idx + 1:
+            print(f"   ⏱️  Elapsed: {str(elapsed).split('.')[0]}, ETA: {str(eta).split('.')[0]}")
+        
+        row_cost = 0.0
+        row_prompt_tokens = 0
+        row_completion_tokens = 0
+        
+        # Get Specific Industry
+        print("   🔍 Getting Specific Industry...")
+        try:
+            specific_industry, usage1, cost1 = get_specific_industry(
+                company_description, OPENROUTER_API_KEY, MODEL
+            )
+            
+            if specific_industry:
+                df.at[idx, "Specific Industry"] = specific_industry
+                row_cost += cost1 or 0.0
+                row_prompt_tokens += usage1.get("prompt_tokens", 0)
+                row_completion_tokens += usage1.get("completion_tokens", 0)
+                print(f"   ✅ Specific Industry: {specific_industry}")
+                print(f"      Tokens: {usage1.get('prompt_tokens', 0)} prompt + {usage1.get('completion_tokens', 0)} completion = {usage1.get('total_tokens', 0)} total")
+                print(f"      Cost: ${cost1:.6f}")
+            else:
+                df.at[idx, "Specific Industry"] = "ERROR"
+                error_rows.append(row_num)
+                log_error("Failed to get Specific Industry", row_num)
+        except Exception as e:
+            df.at[idx, "Specific Industry"] = "ERROR"
+            error_rows.append(row_num)
+            log_error(f"Exception getting Specific Industry: {str(e)}", row_num)
+        
+        time.sleep(REQUEST_DELAY_SECONDS)
+        
+        # Get Industry Category
+        print("   🔍 Getting Industry Category...")
+        try:
+            industry_category, usage2, cost2 = get_industry_category(
+                company_description, OPENROUTER_API_KEY, MODEL
+            )
+            
+            if industry_category:
+                df.at[idx, "Industry Category"] = industry_category
+                row_cost += cost2 or 0.0
+                row_prompt_tokens += usage2.get("prompt_tokens", 0)
+                row_completion_tokens += usage2.get("completion_tokens", 0)
+                print(f"   ✅ Industry Category: {industry_category}")
+                print(f"      Tokens: {usage2.get('prompt_tokens', 0)} prompt + {usage2.get('completion_tokens', 0)} completion = {usage2.get('total_tokens', 0)} total")
+                print(f"      Cost: ${cost2:.6f}")
+            else:
+                df.at[idx, "Industry Category"] = "ERROR"
+                if row_num not in error_rows:
+                    error_rows.append(row_num)
+                log_error("Failed to get Industry Category", row_num)
+        except Exception as e:
+            df.at[idx, "Industry Category"] = "ERROR"
+            if row_num not in error_rows:
+                error_rows.append(row_num)
+            log_error(f"Exception getting Industry Category: {str(e)}", row_num)
+        
+        # Update totals
+        total_cost += row_cost
+        total_prompt_tokens += row_prompt_tokens
+        total_completion_tokens += row_completion_tokens
+        processed_rows += 1
+        
+        # Calculate averages
+        avg_cost_per_row = total_cost / processed_rows if processed_rows > 0 else 0
+        
+        print(f"   💰 Row Cost: ${row_cost:.6f}")
+        print(f"   📈 Running Totals:")
+        print(f"      Total Cost: ${total_cost:.6f}")
+        print(f"      Average Cost per Row: ${avg_cost_per_row:.6f}")
+        print(f"      Total Tokens: {total_prompt_tokens + total_completion_tokens:,} ({total_prompt_tokens:,} prompt + {total_completion_tokens:,} completion)")
+        
+        # Save checkpoint
+        if row_num % SAVE_EVERY_N_ROWS == 0:
+            try:
+                checkpoint_start = datetime.now()
+                df.to_csv(OUTPUT_CSV, index=False)
+                checkpoint_time = (datetime.now() - checkpoint_start).total_seconds()
+                last_checkpoint_time = datetime.now()
+                print(f"   💾 Checkpoint saved at row {row_num} (took {checkpoint_time:.1f}s)")
+                
+                # Print summary every checkpoint
+                if processed_rows > 0:
+                    print(f"   📊 Progress Summary:")
+                    print(f"      Processed: {processed_rows:,} rows")
+                    print(f"      Success rate: {((processed_rows - len(error_rows)) / processed_rows * 100):.1f}%")
+                    print(f"      Total cost so far: ${total_cost:.4f}")
+                    print(f"      Avg cost per row: ${avg_cost_per_row:.6f}")
+            except Exception as e:
+                log_error(f"Could not save checkpoint: {str(e)}", row_num)
+                print(f"   ⚠️  Warning: Could not save checkpoint: {e}")
+        
+        time.sleep(REQUEST_DELAY_SECONDS)
+    
+    # Final save
+    print()
+    print("-" * 80)
+    print("💾 Saving final results...")
+    try:
+        df.to_csv(OUTPUT_CSV, index=False)
+        print(f"✅ Saved to: {OUTPUT_CSV}")
+    except Exception as e:
+        print(f"❌ Error saving file: {e}")
+        return
+    
+    # Final summary
+    print()
+    print("=" * 80)
+    print("PROCESSING COMPLETE")
+    print("=" * 80)
+    print(f"End time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"Total rows processed: {processed_rows}/{len(df)}")
+    print(f"Rows with errors: {len(error_rows)}")
+    if error_rows:
+        print(f"Error rows: {error_rows}")
+    print()
+    print("💰 COST SUMMARY:")
+    print(f"   Total Cost: ${total_cost:.6f}")
+    avg_cost = total_cost / processed_rows if processed_rows > 0 else 0
+    print(f"   Average Cost per Row: ${avg_cost:.6f}")
+    if processed_rows > 0:
+        print(f"   Estimated Cost for 1000 rows: ${(total_cost / processed_rows * 1000):.2f}")
+        print(f"   Estimated Cost for 10000 rows: ${(total_cost / processed_rows * 10000):.2f}")
+        print(f"   Estimated Cost for 100000 rows: ${(total_cost / processed_rows * 100000):.2f}")
+    else:
+        print("   No rows processed - cannot estimate costs")
+    print()
+    print("📊 TOKEN USAGE:")
+    print(f"   Total Prompt Tokens: {total_prompt_tokens:,}")
+    print(f"   Total Completion Tokens: {total_completion_tokens:,}")
+    print(f"   Total Tokens: {total_prompt_tokens + total_completion_tokens:,}")
+    avg_tokens = (total_prompt_tokens + total_completion_tokens) / processed_rows if processed_rows > 0 else 0
+    print(f"   Average Tokens per Row: {avg_tokens:.0f}")
+    print("=" * 80)
+
+
+if __name__ == "__main__":
+    main()
