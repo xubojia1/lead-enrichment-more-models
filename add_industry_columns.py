@@ -13,45 +13,22 @@ import os
 from datetime import datetime, timedelta
 from typing import Tuple, Optional
 
-# Try to load environment variables (for Railway/deployment)
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    pass  # dotenv not required
-
 # ==============================
 # CONFIGURATION
 # ==============================
 
-# Configuration - can be overridden by environment variables
-# This allows multiple deployments to process different CSV files simultaneously
+# Configuration - can be overridden by environment variables or function parameters
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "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")
 MODEL = os.getenv("MODEL", "openai/gpt-4o-mini")  # Cost-effective model, can be changed
-
-# CSV file paths - Set via environment variables for multiple deployments
-# Default paths (for local testing)
-DEFAULT_INPUT_CSV = "leads_part_012_OK_ONLY_MILLIONVERIFIER.COM (Success).csv"
-DEFAULT_OUTPUT_CSV = "leads_part_012_OK_ONLY_MILLIONVERIFIER.COM (Success)_with_industries.csv"
-
-# Check for Railway volume path first, then environment variable, then default
-VOLUME_PATH = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "/data")
-if os.path.exists(VOLUME_PATH):
-    # CSV files are in Railway volume
-    INPUT_CSV = os.getenv("INPUT_CSV", os.path.join(VOLUME_PATH, DEFAULT_INPUT_CSV))
-    OUTPUT_CSV = os.getenv("OUTPUT_CSV", os.path.join(VOLUME_PATH, DEFAULT_OUTPUT_CSV.replace(".csv", "_with_industries.csv")))
-else:
-    # Use environment variables or defaults (for local/other deployments)
-    INPUT_CSV = os.getenv("INPUT_CSV", DEFAULT_INPUT_CSV)
-    OUTPUT_CSV = os.getenv("OUTPUT_CSV", DEFAULT_OUTPUT_CSV.replace(".csv", "_with_industries.csv"))
-
+INPUT_CSV = os.getenv("INPUT_CSV", "leads_part_012_OK_ONLY_MILLIONVERIFIER.COM (Success).csv")
+OUTPUT_CSV = os.getenv("OUTPUT_CSV", "leads_part_012_OK_ONLY_MILLIONVERIFIER.COM (Success)_with_industries.csv")
 ERROR_LOG = os.getenv("ERROR_LOG", "processing_errors.log")  # Log file for errors
-REQUEST_DELAY_SECONDS = 0.5  # Rate limiting
-SAVE_EVERY_N_ROWS = 25  # Save checkpoint every N rows (more frequent for large files)
-DEBUG_MODE = False  # Set to True to print first API response for cost verification
-TEST_MODE = False  # Set to True to process only first N rows for testing
-TEST_ROWS = 10  # Number of rows to process in test mode
-RESUME_MODE = True  # Set to True to resume from existing output file
+REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "0.5"))  # Rate limiting
+SAVE_EVERY_N_ROWS = int(os.getenv("SAVE_EVERY_N_ROWS", "25"))  # Save checkpoint every N rows
+DEBUG_MODE = os.getenv("DEBUG_MODE", "False").lower() == "true"  # Debug mode
+TEST_MODE = os.getenv("TEST_MODE", "False").lower() == "true"  # Test mode
+TEST_ROWS = int(os.getenv("TEST_ROWS", "10"))  # Number of rows to process in test mode
+RESUME_MODE = os.getenv("RESUME_MODE", "True").lower() == "true"  # Resume mode
 
 # Module-level flag for debug printing
 _debug_printed = False
@@ -320,14 +297,318 @@ def log_error(message: str, row_num: int = None, error_type: str = "ERROR"):
         print(f"   ⚠️  Could not write to error log: {e}")
 
 
-def check_resume(df: pd.DataFrame) -> int:
+
+
+def process_csv_file(
+    input_csv=None,
+    output_csv=None,
+    api_key=None,
+    model=None,
+    error_log=None,
+    request_delay=None,
+    save_every_n=None,
+    test_mode=None,
+    test_rows=None,
+    resume_mode=None
+):
+    """
+    Process CSV file to add industry classifications.
+    
+    Returns:
+        dict: {
+            "success": bool,
+            "total_rows": int,
+            "processed_rows": int,
+            "error_rows": int,
+            "total_cost": float,
+            "error": str (if failed)
+        }
+    """
+    # Use provided parameters or fall back to module-level defaults
+    input_file = input_csv or INPUT_CSV
+    output_file = output_csv or OUTPUT_CSV
+    api_key_val = api_key or OPENROUTER_API_KEY
+    model_val = model or MODEL
+    error_log_val = error_log or ERROR_LOG
+    request_delay_val = request_delay if request_delay is not None else REQUEST_DELAY_SECONDS
+    save_every_n_val = save_every_n if save_every_n is not None else SAVE_EVERY_N_ROWS
+    test_mode_val = test_mode if test_mode is not None else TEST_MODE
+    test_rows_val = test_rows if test_rows is not None else TEST_ROWS
+    resume_mode_val = resume_mode if resume_mode is not None else RESUME_MODE
+    
+    # Generate output filename if not provided
+    if not output_file:
+        base_name = os.path.splitext(input_file)[0]
+        output_file = f"{base_name}_with_industries.csv"
+    
+    print("=" * 80)
+    print("INDUSTRY CLASSIFICATION PROCESSOR")
+    print("=" * 80)
+    print(f"Start time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"Input file: {input_file}")
+    print(f"Output file: {output_file}")
+    print(f"Model: {model_val}")
+    if test_mode_val:
+        print(f"🧪 TEST MODE: Processing only first {test_rows_val} rows")
+    if resume_mode_val:
+        print(f"🔄 RESUME MODE: Will resume from existing output if found")
+    print("=" * 80)
+    print()
+    
+    try:
+        # Initialize error log
+        if os.path.exists(error_log_val):
+            print(f"📝 Appending to existing error log: {error_log_val}")
+        else:
+            with open(error_log_val, 'w', encoding='utf-8') as f:
+                f.write(f"Error log started at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+            print(f"📝 Created error log: {error_log_val}")
+        print()
+        
+        # Load CSV
+        print(f"📂 Loading CSV file: {input_file}")
+        try:
+            df = pd.read_csv(input_file)
+            total_rows = len(df)
+            print(f"✅ Loaded {total_rows:,} rows")
+        except Exception as e:
+            error_msg = f"Failed to load CSV: {e}"
+            print(f"❌ Error loading CSV: {e}")
+            log_error(error_msg, error_type="FATAL")
+            return {"success": False, "error": error_msg}
+        
+        # Check if company_description column exists
+        if "company_description" not in df.columns:
+            error_msg = f"'company_description' column not found in CSV. Available columns: {', '.join(df.columns)}"
+            print(f"❌ Error: {error_msg}")
+            log_error("company_description column not found", error_type="FATAL")
+            return {"success": False, "error": error_msg}
+        
+        # Initialize new columns
+        if "Specific Industry" not in df.columns:
+            df["Specific Industry"] = ""
+        if "Industry Category" not in df.columns:
+            df["Industry Category"] = ""
+        
+        # Check for resume
+        start_idx = check_resume_with_file(df, output_file, resume_mode_val)
+        
+        # Apply test mode limit
+        if test_mode_val:
+            df = df.iloc[:test_rows_val].copy()
+            total_rows = len(df)
+            print(f"🧪 TEST MODE: Limited to {total_rows} rows")
+            print()
+        
+        # Calculate rows to process
+        rows_to_process = total_rows - start_idx
+        print(f"📊 Processing {rows_to_process:,} rows (starting from row {start_idx + 1})")
+        print()
+        
+        # Cost tracking
+        total_cost = 0.0
+        total_prompt_tokens = 0
+        total_completion_tokens = 0
+        processed_rows = 0
+        error_rows = []
+        
+        print()
+        print("🚀 Starting processing...")
+        print("-" * 80)
+        
+        # Process each row
+        start_time = datetime.now()
+        last_checkpoint_time = start_time
+        
+        for idx in range(start_idx, len(df)):
+            row_num = idx + 1
+            row = df.iloc[idx]
+            company_description = str(row.get("company_description", "")).strip()
+            
+            # Skip if company_description is empty
+            if not company_description or company_description.lower() in ["nan", "none", ""]:
+                if row_num % 100 == 0 or row_num <= start_idx + 10:
+                    print(f"⏭️  Row {row_num}/{total_rows}: Skipping (empty company_description)")
+                df.at[idx, "Specific Industry"] = ""
+                df.at[idx, "Industry Category"] = ""
+                continue
+            
+            # Calculate progress and time estimates
+            elapsed = datetime.now() - start_time
+            progress_pct = ((row_num - start_idx) / rows_to_process * 100) if rows_to_process > 0 else 0
+            
+            if row_num > start_idx:
+                avg_time_per_row = elapsed.total_seconds() / (row_num - start_idx)
+                remaining_rows = rows_to_process - (row_num - start_idx)
+                eta_seconds = avg_time_per_row * remaining_rows
+                eta = timedelta(seconds=int(eta_seconds))
+            else:
+                eta = timedelta(0)
+            
+            print()
+            print(f"📊 Row {row_num:,}/{total_rows:,} ({progress_pct:.1f}%)")
+            print(f"   Company: {row.get('company_name', 'N/A')}")
+            print(f"   Description length: {len(company_description)} chars")
+            if row_num > start_idx + 1:
+                print(f"   ⏱️  Elapsed: {str(elapsed).split('.')[0]}, ETA: {str(eta).split('.')[0]}")
+            
+            row_cost = 0.0
+            row_prompt_tokens = 0
+            row_completion_tokens = 0
+            
+            # Get Specific Industry
+            print("   🔍 Getting Specific Industry...")
+            try:
+                specific_industry, usage1, cost1 = get_specific_industry(
+                    company_description, api_key_val, model_val
+                )
+                
+                if specific_industry:
+                    df.at[idx, "Specific Industry"] = specific_industry
+                    row_cost += cost1 or 0.0
+                    row_prompt_tokens += usage1.get("prompt_tokens", 0)
+                    row_completion_tokens += usage1.get("completion_tokens", 0)
+                    print(f"   ✅ Specific Industry: {specific_industry}")
+                    print(f"      Tokens: {usage1.get('prompt_tokens', 0)} prompt + {usage1.get('completion_tokens', 0)} completion = {usage1.get('total_tokens', 0)} total")
+                    print(f"      Cost: ${cost1:.6f}")
+                else:
+                    df.at[idx, "Specific Industry"] = "ERROR"
+                    error_rows.append(row_num)
+                    log_error("Failed to get Specific Industry", row_num)
+            except Exception as e:
+                df.at[idx, "Specific Industry"] = "ERROR"
+                error_rows.append(row_num)
+                log_error(f"Exception getting Specific Industry: {str(e)}", row_num)
+            
+            time.sleep(request_delay_val)
+            
+            # Get Industry Category
+            print("   🔍 Getting Industry Category...")
+            try:
+                industry_category, usage2, cost2 = get_industry_category(
+                    company_description, api_key_val, model_val
+                )
+                
+                if industry_category:
+                    df.at[idx, "Industry Category"] = industry_category
+                    row_cost += cost2 or 0.0
+                    row_prompt_tokens += usage2.get("prompt_tokens", 0)
+                    row_completion_tokens += usage2.get("completion_tokens", 0)
+                    print(f"   ✅ Industry Category: {industry_category}")
+                    print(f"      Tokens: {usage2.get('prompt_tokens', 0)} prompt + {usage2.get('completion_tokens', 0)} completion = {usage2.get('total_tokens', 0)} total")
+                    print(f"      Cost: ${cost2:.6f}")
+                else:
+                    df.at[idx, "Industry Category"] = "ERROR"
+                    if row_num not in error_rows:
+                        error_rows.append(row_num)
+                    log_error("Failed to get Industry Category", row_num)
+            except Exception as e:
+                df.at[idx, "Industry Category"] = "ERROR"
+                if row_num not in error_rows:
+                    error_rows.append(row_num)
+                log_error(f"Exception getting Industry Category: {str(e)}", row_num)
+            
+            # Update totals
+            total_cost += row_cost
+            total_prompt_tokens += row_prompt_tokens
+            total_completion_tokens += row_completion_tokens
+            processed_rows += 1
+            
+            # Calculate averages
+            avg_cost_per_row = total_cost / processed_rows if processed_rows > 0 else 0
+            
+            print(f"   💰 Row Cost: ${row_cost:.6f}")
+            print(f"   📈 Running Totals:")
+            print(f"      Total Cost: ${total_cost:.6f}")
+            print(f"      Average Cost per Row: ${avg_cost_per_row:.6f}")
+            print(f"      Total Tokens: {total_prompt_tokens + total_completion_tokens:,} ({total_prompt_tokens:,} prompt + {total_completion_tokens:,} completion)")
+            
+            # Save checkpoint
+            if row_num % save_every_n_val == 0:
+                try:
+                    checkpoint_start = datetime.now()
+                    df.to_csv(output_file, index=False)
+                    checkpoint_time = (datetime.now() - checkpoint_start).total_seconds()
+                    last_checkpoint_time = datetime.now()
+                    print(f"   💾 Checkpoint saved at row {row_num} (took {checkpoint_time:.1f}s)")
+                    
+                    # Print summary every checkpoint
+                    if processed_rows > 0:
+                        print(f"   📊 Progress Summary:")
+                        print(f"      Processed: {processed_rows:,} rows")
+                        print(f"      Success rate: {((processed_rows - len(error_rows)) / processed_rows * 100):.1f}%")
+                        print(f"      Total cost so far: ${total_cost:.4f}")
+                        print(f"      Avg cost per row: ${avg_cost_per_row:.6f}")
+                except Exception as e:
+                    log_error(f"Could not save checkpoint: {str(e)}", row_num)
+                    print(f"   ⚠️  Warning: Could not save checkpoint: {e}")
+            
+            time.sleep(request_delay_val)
+        
+        # Final save
+        print()
+        print("-" * 80)
+        print("💾 Saving final results...")
+        try:
+            df.to_csv(output_file, index=False)
+            print(f"✅ Saved to: {output_file}")
+        except Exception as e:
+            error_msg = f"Error saving file: {e}"
+            print(f"❌ {error_msg}")
+            return {"success": False, "error": error_msg}
+        
+        # Final summary
+        print()
+        print("=" * 80)
+        print("PROCESSING COMPLETE")
+        print("=" * 80)
+        print(f"End time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        print(f"Total rows processed: {processed_rows}/{len(df)}")
+        print(f"Rows with errors: {len(error_rows)}")
+        if error_rows:
+            print(f"Error rows: {error_rows}")
+        print()
+        print("💰 COST SUMMARY:")
+        print(f"   Total Cost: ${total_cost:.6f}")
+        avg_cost = total_cost / processed_rows if processed_rows > 0 else 0
+        print(f"   Average Cost per Row: ${avg_cost:.6f}")
+        if processed_rows > 0:
+            print(f"   Estimated Cost for 1000 rows: ${(total_cost / processed_rows * 1000):.2f}")
+            print(f"   Estimated Cost for 10000 rows: ${(total_cost / processed_rows * 10000):.2f}")
+            print(f"   Estimated Cost for 100000 rows: ${(total_cost / processed_rows * 100000):.2f}")
+        else:
+            print("   No rows processed - cannot estimate costs")
+        print()
+        print("📊 TOKEN USAGE:")
+        print(f"   Total Prompt Tokens: {total_prompt_tokens:,}")
+        print(f"   Total Completion Tokens: {total_completion_tokens:,}")
+        print(f"   Total Tokens: {total_prompt_tokens + total_completion_tokens:,}")
+        avg_tokens = (total_prompt_tokens + total_completion_tokens) / processed_rows if processed_rows > 0 else 0
+        print(f"   Average Tokens per Row: {avg_tokens:.0f}")
+        print("=" * 80)
+        
+        return {
+            "success": True,
+            "total_rows": total_rows,
+            "processed_rows": processed_rows,
+            "error_rows": len(error_rows),
+            "total_cost": total_cost
+        }
+        
+    except Exception as e:
+        error_msg = f"Unexpected error: {str(e)}"
+        print(f"❌ {error_msg}")
+        return {"success": False, "error": error_msg}
+
+
+def check_resume_with_file(df: pd.DataFrame, output_file: str, resume_mode: bool) -> int:
     """Check if output file exists and return starting row index."""
-    if not RESUME_MODE or not os.path.exists(OUTPUT_CSV):
+    if not resume_mode or not os.path.exists(output_file):
         return 0
     
     try:
-        print(f"📂 Found existing output file: {OUTPUT_CSV}")
-        existing_df = pd.read_csv(OUTPUT_CSV)
+        print(f"📂 Found existing output file: {output_file}")
+        existing_df = pd.read_csv(output_file)
         
         # Check if columns exist
         if "Specific Industry" not in existing_df.columns or "Industry Category" not in existing_df.columns:
@@ -366,248 +647,10 @@ def check_resume(df: pd.DataFrame) -> int:
 
 
 def main():
-    print("=" * 80)
-    print("INDUSTRY CLASSIFICATION PROCESSOR")
-    print("=" * 80)
-    print(f"Start time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    print(f"Input file: {INPUT_CSV}")
-    print(f"Output file: {OUTPUT_CSV}")
-    print(f"Model: {MODEL}")
-    if TEST_MODE:
-        print(f"🧪 TEST MODE: Processing only first {TEST_ROWS} rows")
-    if RESUME_MODE:
-        print(f"🔄 RESUME MODE: Will resume from existing output if found")
-    print("=" * 80)
-    print()
-    
-    # Initialize error log
-    if os.path.exists(ERROR_LOG):
-        print(f"📝 Appending to existing error log: {ERROR_LOG}")
-    else:
-        with open(ERROR_LOG, 'w', encoding='utf-8') as f:
-            f.write(f"Error log started at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-        print(f"📝 Created error log: {ERROR_LOG}")
-    print()
-    
-    # Load CSV
-    print(f"📂 Loading CSV file: {INPUT_CSV}")
-    try:
-        df = pd.read_csv(INPUT_CSV)
-        total_rows = len(df)
-        print(f"✅ Loaded {total_rows:,} rows")
-    except Exception as e:
-        print(f"❌ Error loading CSV: {e}")
-        log_error(f"Failed to load CSV: {e}", error_type="FATAL")
-        return
-    
-    # Check if company_description column exists
-    if "company_description" not in df.columns:
-        print("❌ Error: 'company_description' column not found in CSV")
-        print(f"Available columns: {', '.join(df.columns)}")
-        log_error("company_description column not found", error_type="FATAL")
-        return
-    
-    # Initialize new columns
-    if "Specific Industry" not in df.columns:
-        df["Specific Industry"] = ""
-    if "Industry Category" not in df.columns:
-        df["Industry Category"] = ""
-    
-    # Check for resume
-    start_idx = check_resume(df)
-    
-    # Apply test mode limit
-    if TEST_MODE:
-        df = df.iloc[:TEST_ROWS].copy()
-        total_rows = len(df)
-        print(f"🧪 TEST MODE: Limited to {total_rows} rows")
-        print()
-    
-    # Calculate rows to process
-    rows_to_process = total_rows - start_idx
-    print(f"📊 Processing {rows_to_process:,} rows (starting from row {start_idx + 1})")
-    print()
-    
-    # Cost tracking
-    total_cost = 0.0
-    total_prompt_tokens = 0
-    total_completion_tokens = 0
-    processed_rows = 0
-    error_rows = []
-    
-    print()
-    print("🚀 Starting processing...")
-    print("-" * 80)
-    
-    # Process each row
-    start_time = datetime.now()
-    last_checkpoint_time = start_time
-    
-    for idx in range(start_idx, len(df)):
-        row_num = idx + 1
-        row = df.iloc[idx]
-        company_description = str(row.get("company_description", "")).strip()
-        
-        # Skip if company_description is empty
-        if not company_description or company_description.lower() in ["nan", "none", ""]:
-            if row_num % 100 == 0 or row_num <= start_idx + 10:  # Print every 100th skip or first 10
-                print(f"⏭️  Row {row_num}/{total_rows}: Skipping (empty company_description)")
-            df.at[idx, "Specific Industry"] = ""
-            df.at[idx, "Industry Category"] = ""
-            continue
-        
-        # Calculate progress and time estimates
-        elapsed = datetime.now() - start_time
-        progress_pct = ((row_num - start_idx) / rows_to_process * 100) if rows_to_process > 0 else 0
-        
-        if row_num > start_idx:
-            avg_time_per_row = elapsed.total_seconds() / (row_num - start_idx)
-            remaining_rows = rows_to_process - (row_num - start_idx)
-            eta_seconds = avg_time_per_row * remaining_rows
-            eta = timedelta(seconds=int(eta_seconds))
-        else:
-            eta = timedelta(0)
-        
-        print()
-        print(f"📊 Row {row_num:,}/{total_rows:,} ({progress_pct:.1f}%)")
-        print(f"   Company: {row.get('company_name', 'N/A')}")
-        print(f"   Description length: {len(company_description)} chars")
-        if row_num > start_idx + 1:
-            print(f"   ⏱️  Elapsed: {str(elapsed).split('.')[0]}, ETA: {str(eta).split('.')[0]}")
-        
-        row_cost = 0.0
-        row_prompt_tokens = 0
-        row_completion_tokens = 0
-        
-        # Get Specific Industry
-        print("   🔍 Getting Specific Industry...")
-        try:
-            specific_industry, usage1, cost1 = get_specific_industry(
-                company_description, OPENROUTER_API_KEY, MODEL
-            )
-            
-            if specific_industry:
-                df.at[idx, "Specific Industry"] = specific_industry
-                row_cost += cost1 or 0.0
-                row_prompt_tokens += usage1.get("prompt_tokens", 0)
-                row_completion_tokens += usage1.get("completion_tokens", 0)
-                print(f"   ✅ Specific Industry: {specific_industry}")
-                print(f"      Tokens: {usage1.get('prompt_tokens', 0)} prompt + {usage1.get('completion_tokens', 0)} completion = {usage1.get('total_tokens', 0)} total")
-                print(f"      Cost: ${cost1:.6f}")
-            else:
-                df.at[idx, "Specific Industry"] = "ERROR"
-                error_rows.append(row_num)
-                log_error("Failed to get Specific Industry", row_num)
-        except Exception as e:
-            df.at[idx, "Specific Industry"] = "ERROR"
-            error_rows.append(row_num)
-            log_error(f"Exception getting Specific Industry: {str(e)}", row_num)
-        
-        time.sleep(REQUEST_DELAY_SECONDS)
-        
-        # Get Industry Category
-        print("   🔍 Getting Industry Category...")
-        try:
-            industry_category, usage2, cost2 = get_industry_category(
-                company_description, OPENROUTER_API_KEY, MODEL
-            )
-            
-            if industry_category:
-                df.at[idx, "Industry Category"] = industry_category
-                row_cost += cost2 or 0.0
-                row_prompt_tokens += usage2.get("prompt_tokens", 0)
-                row_completion_tokens += usage2.get("completion_tokens", 0)
-                print(f"   ✅ Industry Category: {industry_category}")
-                print(f"      Tokens: {usage2.get('prompt_tokens', 0)} prompt + {usage2.get('completion_tokens', 0)} completion = {usage2.get('total_tokens', 0)} total")
-                print(f"      Cost: ${cost2:.6f}")
-            else:
-                df.at[idx, "Industry Category"] = "ERROR"
-                if row_num not in error_rows:
-                    error_rows.append(row_num)
-                log_error("Failed to get Industry Category", row_num)
-        except Exception as e:
-            df.at[idx, "Industry Category"] = "ERROR"
-            if row_num not in error_rows:
-                error_rows.append(row_num)
-            log_error(f"Exception getting Industry Category: {str(e)}", row_num)
-        
-        # Update totals
-        total_cost += row_cost
-        total_prompt_tokens += row_prompt_tokens
-        total_completion_tokens += row_completion_tokens
-        processed_rows += 1
-        
-        # Calculate averages
-        avg_cost_per_row = total_cost / processed_rows if processed_rows > 0 else 0
-        
-        print(f"   💰 Row Cost: ${row_cost:.6f}")
-        print(f"   📈 Running Totals:")
-        print(f"      Total Cost: ${total_cost:.6f}")
-        print(f"      Average Cost per Row: ${avg_cost_per_row:.6f}")
-        print(f"      Total Tokens: {total_prompt_tokens + total_completion_tokens:,} ({total_prompt_tokens:,} prompt + {total_completion_tokens:,} completion)")
-        
-        # Save checkpoint
-        if row_num % SAVE_EVERY_N_ROWS == 0:
-            try:
-                checkpoint_start = datetime.now()
-                df.to_csv(OUTPUT_CSV, index=False)
-                checkpoint_time = (datetime.now() - checkpoint_start).total_seconds()
-                last_checkpoint_time = datetime.now()
-                print(f"   💾 Checkpoint saved at row {row_num} (took {checkpoint_time:.1f}s)")
-                
-                # Print summary every checkpoint
-                if processed_rows > 0:
-                    print(f"   📊 Progress Summary:")
-                    print(f"      Processed: {processed_rows:,} rows")
-                    print(f"      Success rate: {((processed_rows - len(error_rows)) / processed_rows * 100):.1f}%")
-                    print(f"      Total cost so far: ${total_cost:.4f}")
-                    print(f"      Avg cost per row: ${avg_cost_per_row:.6f}")
-            except Exception as e:
-                log_error(f"Could not save checkpoint: {str(e)}", row_num)
-                print(f"   ⚠️  Warning: Could not save checkpoint: {e}")
-        
-        time.sleep(REQUEST_DELAY_SECONDS)
-    
-    # Final save
-    print()
-    print("-" * 80)
-    print("💾 Saving final results...")
-    try:
-        df.to_csv(OUTPUT_CSV, index=False)
-        print(f"✅ Saved to: {OUTPUT_CSV}")
-    except Exception as e:
-        print(f"❌ Error saving file: {e}")
-        return
-    
-    # Final summary
-    print()
-    print("=" * 80)
-    print("PROCESSING COMPLETE")
-    print("=" * 80)
-    print(f"End time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    print(f"Total rows processed: {processed_rows}/{len(df)}")
-    print(f"Rows with errors: {len(error_rows)}")
-    if error_rows:
-        print(f"Error rows: {error_rows}")
-    print()
-    print("💰 COST SUMMARY:")
-    print(f"   Total Cost: ${total_cost:.6f}")
-    avg_cost = total_cost / processed_rows if processed_rows > 0 else 0
-    print(f"   Average Cost per Row: ${avg_cost:.6f}")
-    if processed_rows > 0:
-        print(f"   Estimated Cost for 1000 rows: ${(total_cost / processed_rows * 1000):.2f}")
-        print(f"   Estimated Cost for 10000 rows: ${(total_cost / processed_rows * 10000):.2f}")
-        print(f"   Estimated Cost for 100000 rows: ${(total_cost / processed_rows * 100000):.2f}")
-    else:
-        print("   No rows processed - cannot estimate costs")
-    print()
-    print("📊 TOKEN USAGE:")
-    print(f"   Total Prompt Tokens: {total_prompt_tokens:,}")
-    print(f"   Total Completion Tokens: {total_completion_tokens:,}")
-    print(f"   Total Tokens: {total_prompt_tokens + total_completion_tokens:,}")
-    avg_tokens = (total_prompt_tokens + total_completion_tokens) / processed_rows if processed_rows > 0 else 0
-    print(f"   Average Tokens per Row: {avg_tokens:.0f}")
-    print("=" * 80)
+    """Main entry point for command-line usage."""
+    result = process_csv_file()
+    if not result["success"]:
+        exit(1)
 
 
 if __name__ == "__main__":

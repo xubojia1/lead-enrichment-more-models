@@ -2,6 +2,20 @@
 
 This script adds two new columns ("Specific Industry" and "Industry Category") to your CSV file using OpenRouter API.
 
+## 🚀 Railway Deployment
+
+**Ready for Railway deployment!** This project can be deployed to Railway through GitHub to process CSV files in the cloud. You can deploy multiple instances simultaneously to process different CSV files in parallel.
+
+📖 **See [RAILWAY_DEPLOYMENT.md](./RAILWAY_DEPLOYMENT.md) for complete deployment instructions.**
+
+### Quick Deployment Steps:
+1. Push code to GitHub
+2. Connect Railway to your GitHub repo
+3. Set environment variables (INPUT_CSV, OUTPUT_CSV, OPENROUTER_API_KEY)
+4. Deploy! Processing starts automatically
+
+For multiple CSV files, create multiple Railway services with different INPUT_CSV values.
+
 ## Setup
 
 1. Install dependencies:
@@ -11,8 +25,8 @@ pip install -r requirements.txt
 
 2. The script is configured with:
    - API Key: Already set in the script
-   - Input file: `first_10_rows.csv`
-   - Output file: `first_10_rows_with_industries.csv`
+   - Input file: `leads_part_012_OK_ONLY_MILLIONVERIFIER.COM (Success).csv`
+   - Output file: `leads_part_012_OK_ONLY_MILLIONVERIFIER.COM (Success)_with_industries.csv`
    - Model: `openai/gpt-4o-mini` (cost-effective)
 
 ## Usage

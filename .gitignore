@@ -7,15 +7,29 @@ __pycache__/
 env/
 venv/
 ENV/
-.venv
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
 
-# CSV files (don't commit large data files)
+# CSV files (optional - remove if you want to commit CSV files)
 *.csv
+!example*.csv
 
 # Logs
 *.log
 processing_errors.log
-processing_output.log
 
 # Environment variables
 .env
@@ -34,7 +48,3 @@ Thumbs.db
 
 # Railway
 .railway/
-
-# Test files
-test_*
-*_test.py
