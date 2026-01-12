@@ -246,19 +246,30 @@ def upload_file():
             # Use buffered file writing with larger buffer to reduce system calls
             # This prevents the slowdown that happens around 40-50% when disk I/O becomes a bottleneck
             with open(filepath, 'wb', buffering=8*1024*1024) as f:  # 8MB buffer
+                last_progress_log = 0
                 while True:
-                    chunk = file.stream.read(chunk_size)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    total_size += len(chunk)
-                    
-                    # Flush less frequently to avoid I/O bottlenecks
-                    # Only flush every 50MB instead of every 10MB to maintain speed
-                    if total_size >= flush_interval and total_size % flush_interval < chunk_size:
-                        f.flush()
-                        # Don't call fsync during upload - it's too slow
-                        # We'll sync at the end
+                    try:
+                        chunk = file.stream.read(chunk_size)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        total_size += len(chunk)
+                        
+                        # Log progress every 10% to help debug (but don't flush)
+                        if total_size - last_progress_log >= (request.content_length or 0) * 0.1:
+                            print(f"Upload progress: {total_size / (1024*1024):.1f} MB written")
+                            last_progress_log = total_size
+                        
+                        # Flush less frequently to avoid I/O bottlenecks
+                        # Only flush every 50MB instead of every 10MB to maintain speed
+                        if total_size >= flush_interval and total_size % flush_interval < chunk_size:
+                            f.flush()
+                            # Don't call fsync during upload - it's too slow
+                            # We'll sync at the end
+                    except Exception as chunk_error:
+                        # If we get an error during chunk reading/writing, clean up and report
+                        print(f"Error during chunk processing at {total_size / (1024*1024):.1f} MB: {chunk_error}")
+                        raise Exception(f"Upload failed at {total_size / (1024*1024):.1f} MB: {str(chunk_error)}") from chunk_error
             
             # Final sync only at the end to ensure data integrity
             # This is much faster than syncing during upload
@@ -277,15 +288,31 @@ def upload_file():
                 error_msg = "Disk is full. Please free up space and try again."
             elif 'Permission denied' in str(io_error):
                 error_msg = "Permission denied. Check folder permissions."
-            raise Exception(error_msg) from io_error
-        except Exception as save_error:
-            # Clean up partial file if it exists
+            elif 'Broken pipe' in str(io_error) or 'Connection reset' in str(io_error):
+                error_msg = "Connection lost during upload. Please try again."
+            # Clean up partial file
             if 'filepath' in locals() and os.path.exists(filepath):
                 try:
                     os.remove(filepath)
                 except:
                     pass
+            if is_ajax:
+                return jsonify({"success": False, "error": error_msg}), 500
+            raise Exception(error_msg) from io_error
+        except Exception as save_error:
+            # Clean up partial file if it exists
+            if 'filepath' in locals() and os.path.exists(filepath):
+                try:
+                    file_size = os.path.getsize(filepath)
+                    print(f"Cleaning up partial file: {filepath} ({file_size / (1024*1024):.1f} MB)")
+                    os.remove(filepath)
+                except Exception as cleanup_err:
+                    print(f"Error during cleanup: {cleanup_err}")
+            
             error_msg = f"Failed to save file: {str(save_error)}"
+            print(f"Upload save error: {error_msg}")
+            print(f"Error type: {type(save_error).__name__}")
+            
             if is_ajax:
                 return jsonify({"success": False, "error": error_msg}), 500
             raise Exception(error_msg) from save_error
@@ -624,20 +651,33 @@ def internal_server_error(error):
     # Check if this is an AJAX request
     is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
     
-    # Log the error
+    # Log the error with more details
     error_details = traceback.format_exc()
     print(f"Internal Server Error: {error}")
     print(f"Error details: {error_details}")
+    print(f"Request method: {request.method}")
+    print(f"Request path: {request.path}")
+    if request.content_length:
+        print(f"Content length: {request.content_length / (1024*1024):.1f} MB")
+    
+    # Provide more helpful error message
+    error_msg = "Internal server error occurred during upload."
+    if 'timeout' in str(error).lower() or 'timed out' in str(error).lower():
+        error_msg = "Upload timeout. The file may be too large or the connection is too slow. Please try again or split the file into smaller chunks."
+    elif 'memory' in str(error).lower():
+        error_msg = "Out of memory. The file is too large to process. Please split it into smaller chunks."
+    elif 'connection' in str(error).lower() or 'broken pipe' in str(error).lower():
+        error_msg = "Connection lost during upload. Please try again."
     
     if is_ajax:
         # Return JSON for AJAX requests
         return jsonify({
             "success": False,
-            "error": "Internal server error occurred. Please try again or contact support if the problem persists."
+            "error": error_msg
         }), 500
     
     # For regular requests, use Flask's default error handling
-    flash('An internal server error occurred. Please try again.', 'error')
+    flash(error_msg, 'error')
     return redirect(url_for('index')), 500
 
 
