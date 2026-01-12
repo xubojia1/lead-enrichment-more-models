@@ -27,6 +27,12 @@
         <!-- Status Card -->
         <div class="card status-card">
             <h2>📊 Processing Status</h2>
+            {% if status.status == "error" %}
+            <div style="margin-bottom: 15px; padding: 10px; background: rgba(220, 53, 69, 0.3); border-radius: 8px; border-left: 4px solid #dc3545;">
+                <strong>⚠️ Error Detected:</strong> {{ status.message }}
+                <br><small>If the app crashed, click "Reset Status" to clear this error.</small>
+            </div>
+            {% endif %}
             <div id="manual-download" style="display: none; margin-top: 15px; padding: 10px; background: rgba(255,255,255,0.1); border-radius: 8px;">
                 <strong>Manual Download:</strong> If the download button doesn't appear, you can access your file directly:<br>
                 <a href="#" id="manual-download-link" style="color: #fff; text-decoration: underline;">Click here to download</a>
@@ -181,12 +187,12 @@
                 </div>
 
                 <div class="form-row">
-                    <div class="form-group">
-                        <label for="request_delay_seconds">Request Delay (seconds)</label>
-                        <input type="number" id="request_delay_seconds" name="request_delay_seconds" 
-                               value="{{ config.request_delay_seconds }}" step="0.1" min="0.1">
-                        <small>Rate limiting delay</small>
-                    </div>
+                <div class="form-group">
+                    <label for="request_delay_seconds">Request Delay (seconds)</label>
+                    <input type="number" id="request_delay_seconds" name="request_delay_seconds" 
+                           value="{{ config.request_delay_seconds }}" step="0.1" min="0" max="5">
+                    <small>Delay between API calls (0 = no delay, default: 0.3s for speed)</small>
+                </div>
 
                     <div class="form-group">
                         <label for="save_every_n_rows">Save Every N Rows</label>
@@ -226,12 +232,19 @@
         <!-- Actions Card -->
         <div class="card">
             <h2>🚀 Actions</h2>
-            <form action="{{ url_for('start_processing') }}" method="post" class="action-form">
+            <form action="{{ url_for('start_processing') }}" method="post" class="action-form" style="display: inline-block; margin-right: 10px;">
                 <button type="submit" class="btn btn-success" 
                         {% if status.status == "processing" %}disabled{% endif %}>
                     ▶️ Start Processing
                 </button>
             </form>
+            {% if status.status == "error" or (status.status == "processing" and not status.thread_alive) %}
+            <form action="{{ url_for('reset_status') }}" method="post" class="action-form" style="display: inline-block;">
+                <button type="submit" class="btn btn-primary">
+                    🔄 Reset Status
+                </button>
+            </form>
+            {% endif %}
             <div class="info-box">
                 <strong>Before starting:</strong>
                 <ul>
@@ -352,6 +365,12 @@
                             if (manualDownload) {
                                 manualDownload.style.display = 'none';
                             }
+                        }
+                        
+                        // Check if thread died unexpectedly
+                        if (data.status === 'processing' && data.thread_alive === false) {
+                            console.warn('Processing thread stopped unexpectedly');
+                            // Status will be updated to error on next poll
                         }
                         
                         // Stop polling if completed or error

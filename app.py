@@ -69,7 +69,7 @@ def load_config():
         current_config = {
             "openrouter_api_key": os.getenv("OPENROUTER_API_KEY", ""),
             "model": os.getenv("MODEL", "openai/gpt-4o-mini"),
-            "request_delay_seconds": float(os.getenv("REQUEST_DELAY_SECONDS", "0.5")),
+            "request_delay_seconds": float(os.getenv("REQUEST_DELAY_SECONDS", "0.3")),  # Reduced default for speed
             "save_every_n_rows": int(os.getenv("SAVE_EVERY_N_ROWS", "25")),
             "resume_mode": os.getenv("RESUME_MODE", "True").lower() == "true",
             "test_mode": os.getenv("TEST_MODE", "False").lower() == "true",
@@ -114,7 +114,7 @@ def run_processing(input_file, output_file, config):
             output_csv=output_file,
             api_key=config.get("openrouter_api_key", ""),
             model=config.get("model", "openai/gpt-4o-mini"),
-            request_delay=config.get("request_delay_seconds", 0.5),
+            request_delay=config.get("request_delay_seconds", 0.3),  # Reduced default delay for speed
             save_every_n=config.get("save_every_n_rows", 25),
             test_mode=config.get("test_mode", False),
             test_rows=config.get("test_rows", 10),
@@ -140,9 +140,15 @@ def run_processing(input_file, output_file, config):
             processing_status["status"] = "error"
             processing_status["message"] = result.get("error", "Unknown error occurred")
             
+    except KeyboardInterrupt:
+        processing_status["status"] = "error"
+        processing_status["message"] = "Processing interrupted by user"
     except Exception as e:
+        import traceback
+        error_trace = traceback.format_exc()
         processing_status["status"] = "error"
         processing_status["message"] = f"Error: {str(e)}"
+        print(f"Processing error: {error_trace}")
 
 
 @app.route('/')
@@ -269,6 +275,15 @@ def start_processing():
 @app.route('/status')
 def status():
     """Get processing status (JSON API)."""
+    global processing_thread
+    
+    # Check if processing thread is still alive
+    if processing_status["status"] == "processing":
+        if processing_thread is None or not processing_thread.is_alive():
+            # Thread died but status still says processing - reset to error
+            processing_status["status"] = "error"
+            processing_status["message"] = "Processing thread stopped unexpectedly. The app may have crashed or restarted."
+    
     # Ensure output_file is included in status
     status_response = processing_status.copy()
     # Check if output file exists
@@ -276,7 +291,49 @@ def status():
         status_response["file_exists"] = True
     else:
         status_response["file_exists"] = False
+    
+    # Add thread status
+    status_response["thread_alive"] = processing_thread.is_alive() if processing_thread else False
+    
     return jsonify(status_response)
+
+
+@app.route('/reset', methods=['POST'])
+def reset_status():
+    """Reset processing status (useful after crashes)."""
+    global processing_status, processing_thread
+    
+    # Only allow reset if thread is not alive
+    if processing_thread and processing_thread.is_alive():
+        return jsonify({
+            "status": "error",
+            "message": "Cannot reset while processing is active"
+        }), 400
+    
+    # Reset status
+    processing_status = {
+        "status": "idle",
+        "message": "Ready to process",
+        "progress": 0,
+        "total_rows": 0,
+        "processed_rows": 0,
+        "error_rows": 0,
+        "total_cost": 0.0,
+        "start_time": None,
+        "end_time": None,
+        "input_file": None,
+        "output_file": None,
+        "current_row": 0,
+        "current_company": "",
+        "elapsed_time": "",
+        "eta": "",
+        "avg_cost_per_row": 0.0,
+        "total_tokens": 0,
+        "success_rate": 0.0
+    }
+    
+    flash('Status reset successfully', 'success')
+    return redirect(url_for('index'))
 
 
 @app.route('/download/<filename>')
@@ -335,5 +392,7 @@ if __name__ == '__main__':
     # Load initial config
     load_config()
     
-    port = int(os.getenv('PORT', 5000))
-    app.run(host='0.0.0.0', port=port, debug=False)
+    port = int(os.getenv('PORT', 5001))  # Changed default to 5001 to avoid macOS AirPlay conflict
+    print(f"🚀 Starting Industry Classification Processor on http://localhost:{port}")
+    print(f"📝 Open your browser and visit: http://localhost:{port}")
+    app.run(host='0.0.0.0', port=port, debug=True)  # Enable debug mode for local testing

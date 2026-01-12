@@ -531,7 +531,10 @@ def process_csv_file(
                 error_rows.append(row_num)
                 log_error(f"Exception getting Specific Industry: {str(e)}", row_num)
             
-            time.sleep(request_delay_val)
+            # Reduced delay between API calls for better performance
+            # Only sleep if delay is set (allows for faster processing)
+            if request_delay_val > 0:
+                time.sleep(request_delay_val)
             
             # Get Industry Category
             print("   🔍 Getting Industry Category...")
@@ -596,7 +599,9 @@ def process_csv_file(
                     log_error(f"Could not save checkpoint: {str(e)}", row_num)
                     print(f"   ⚠️  Warning: Could not save checkpoint: {e}")
             
-            time.sleep(request_delay_val)
+            # Final delay before next row (reduced for speed)
+            if request_delay_val > 0:
+                time.sleep(request_delay_val * 0.5)  # Half delay between rows
         
         # Final save - optimized for large files
         print()
