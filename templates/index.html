@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Industry Classification Processor</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🏢 Industry Classification Processor</h1>
+            <p>Upload CSV files and configure settings to add industry classifications</p>
+        </header>
+
+        <!-- Flash Messages -->
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                <div class="flash-messages">
+                    {% for category, message in messages %}
+                        <div class="flash flash-{{ category }}">{{ message }}</div>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        {% endwith %}
+
+        <!-- Status Card -->
+        <div class="card status-card">
+            <h2>📊 Processing Status</h2>
+            <div class="status-info" id="status-info">
+                <div class="status-item">
+                    <span class="label">Status:</span>
+                    <span class="value status-{{ status.status }}" id="status-badge">{{ status.status|upper }}</span>
+                </div>
+                <div class="status-item">
+                    <span class="label">Message:</span>
+                    <span class="value" id="status-message">{{ status.message }}</span>
+                </div>
+                <div class="status-item" id="progress-container" {% if status.status == "processing" %}style="display: flex;"{% else %}style="display: none;"{% endif %}>
+                    <span class="label">Progress:</span>
+                    <div class="progress-bar">
+                        <div class="progress-fill" id="progress-fill" style="width: {{ status.progress|default(0) }}%"></div>
+                    </div>
+                    <span class="value" id="progress-text">{{ status.progress|default(0) }}%</span>
+                </div>
+                <div class="status-item" id="current-row-info" style="display: none;">
+                    <span class="label">Current Row:</span>
+                    <span class="value" id="current-row">-</span>
+                    <span class="label" style="margin-left: 20px;">Company:</span>
+                    <span class="value" id="current-company">-</span>
+                </div>
+                <div class="status-item" id="time-info" style="display: none;">
+                    <span class="label">Elapsed:</span>
+                    <span class="value" id="elapsed-time">-</span>
+                    <span class="label" style="margin-left: 20px;">ETA:</span>
+                    <span class="value" id="eta-time">-</span>
+                </div>
+                <div class="status-item" id="rows-info" {% if status.total_rows > 0 %}style="display: flex;"{% else %}style="display: none;"{% endif %}>
+                    <span class="label">Total Rows:</span>
+                    <span class="value" id="total-rows">{{ status.total_rows|default(0) }}</span>
+                    <span class="label" style="margin-left: 20px;">Processed:</span>
+                    <span class="value" id="processed-rows">{{ status.processed_rows|default(0) }}</span>
+                    <span class="label" style="margin-left: 20px;">Errors:</span>
+                    <span class="value" id="error-rows">{{ status.error_rows|default(0) }}</span>
+                </div>
+                <div class="status-item" id="cost-info" {% if status.total_cost > 0 %}style="display: flex;"{% else %}style="display: none;"{% endif %}>
+                    <span class="label">Total Cost:</span>
+                    <span class="value" id="total-cost">${{ "%.6f"|format(status.total_cost|default(0)) }}</span>
+                    <span class="label" style="margin-left: 20px;">Avg/Row:</span>
+                    <span class="value" id="avg-cost">${{ "%.6f"|format(status.avg_cost_per_row|default(0)) }}</span>
+                </div>
+                <div class="status-item" id="stats-info" style="display: none;">
+                    <span class="label">Success Rate:</span>
+                    <span class="value" id="success-rate">0%</span>
+                    <span class="label" style="margin-left: 20px;">Total Tokens:</span>
+                    <span class="value" id="total-tokens">0</span>
+                </div>
+            </div>
+            {% if status.status == "completed" and status.output_file %}
+            <div class="download-section">
+                <a href="{{ url_for('download_file', filename=status.output_file.split('/')[-1]) }}" class="btn btn-download">
+                    📥 Download Processed File
+                </a>
+            </div>
+            {% endif %}
+        </div>
+
+        <!-- File Upload Card -->
+        <div class="card">
+            <h2>📁 Upload CSV File</h2>
+            <form action="{{ url_for('upload_file') }}" method="post" enctype="multipart/form-data" class="upload-form" id="upload-form">
+                <div class="form-group">
+                    <label for="file">Select CSV File:</label>
+                    <input type="file" id="file" name="file" accept=".csv" required>
+                    <small>Only CSV files are supported. Maximum file size: 1GB. Large files (300MB+) are supported.</small>
+                    <div id="file-size-info" style="margin-top: 10px; display: none;">
+                        <strong>Selected file size:</strong> <span id="file-size-text">-</span>
+                    </div>
+                </div>
+                <button type="submit" class="btn btn-primary" id="upload-btn">Upload File</button>
+            </form>
+            {% if status.input_file %}
+            <div class="file-info">
+                <strong>Current File:</strong> {{ status.input_file.split('/')[-1] }}
+                {% if status.input_file %}
+                <br><small>File ready for processing</small>
+                {% endif %}
+            </div>
+            {% endif %}
+        </div>
+        
+        <script>
+            // Show file size when file is selected
+            document.getElementById('file').addEventListener('change', function(e) {
+                const file = e.target.files[0];
+                if (file) {
+                    const fileSizeMB = (file.size / (1024 * 1024)).toFixed(2);
+                    document.getElementById('file-size-text').textContent = fileSizeMB + ' MB';
+                    document.getElementById('file-size-info').style.display = 'block';
+                    
+                    // Warn for very large files
+                    if (file.size > 500 * 1024 * 1024) {
+                        document.getElementById('file-size-text').innerHTML = fileSizeMB + ' MB <span style="color: #ffc107;">(Large file - upload may take a while)</span>';
+                    }
+                } else {
+                    document.getElementById('file-size-info').style.display = 'none';
+                }
+            });
+            
+            // Show upload progress
+            document.getElementById('upload-form').addEventListener('submit', function() {
+                const btn = document.getElementById('upload-btn');
+                btn.disabled = true;
+                btn.textContent = 'Uploading...';
+            });
+        </script>
+
+        <!-- Configuration Card -->
+        <div class="card">
+            <h2>⚙️ Configuration</h2>
+            <form action="{{ url_for('save_configuration') }}" method="post" class="config-form">
+                <div class="form-group">
+                    <label for="openrouter_api_key">OpenRouter API Key *</label>
+                    <input type="password" id="openrouter_api_key" name="openrouter_api_key" 
+                           value="{{ config.openrouter_api_key }}" required
+                           placeholder="sk-or-v1-...">
+                    <small>Required for API calls</small>
+                </div>
+
+                <div class="form-group">
+                    <label for="model">AI Model</label>
+                    <select id="model" name="model">
+                        <option value="openai/gpt-4o-mini" {% if config.model == 'openai/gpt-4o-mini' %}selected{% endif %}>GPT-4o Mini (Cost-effective)</option>
+                        <option value="openai/gpt-4o" {% if config.model == 'openai/gpt-4o' %}selected{% endif %}>GPT-4o (Higher quality)</option>
+                        <option value="openai/gpt-3.5-turbo" {% if config.model == 'openai/gpt-3.5-turbo' %}selected{% endif %}>GPT-3.5 Turbo</option>
+                        <option value="anthropic/claude-3-haiku" {% if config.model == 'anthropic/claude-3-haiku' %}selected{% endif %}>Claude 3 Haiku</option>
+                    </select>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="request_delay_seconds">Request Delay (seconds)</label>
+                        <input type="number" id="request_delay_seconds" name="request_delay_seconds" 
+                               value="{{ config.request_delay_seconds }}" step="0.1" min="0.1">
+                        <small>Rate limiting delay</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="save_every_n_rows">Save Every N Rows</label>
+                        <input type="number" id="save_every_n_rows" name="save_every_n_rows" 
+                               value="{{ config.save_every_n_rows }}" min="1">
+                        <small>Checkpoint frequency</small>
+                    </div>
+                </div>
+
+                <div class="form-group checkbox-group">
+                    <label>
+                        <input type="checkbox" name="resume_mode" {% if config.resume_mode %}checked{% endif %}>
+                        Resume Mode (continue from existing output)
+                    </label>
+                </div>
+
+                <div class="form-group checkbox-group">
+                    <label>
+                        <input type="checkbox" name="test_mode" {% if config.test_mode %}checked{% endif %}>
+                        Test Mode (process only first N rows)
+                    </label>
+                </div>
+
+                {% if config.test_mode %}
+                <div class="form-group">
+                    <label for="test_rows">Test Rows</label>
+                    <input type="number" id="test_rows" name="test_rows" 
+                           value="{{ config.test_rows }}" min="1">
+                    <small>Number of rows to process in test mode</small>
+                </div>
+                {% endif %}
+
+                <button type="submit" class="btn btn-primary">Save Configuration</button>
+            </form>
+        </div>
+
+        <!-- Actions Card -->
+        <div class="card">
+            <h2>🚀 Actions</h2>
+            <form action="{{ url_for('start_processing') }}" method="post" class="action-form">
+                <button type="submit" class="btn btn-success" 
+                        {% if status.status == "processing" %}disabled{% endif %}>
+                    ▶️ Start Processing
+                </button>
+            </form>
+            <div class="info-box">
+                <strong>Before starting:</strong>
+                <ul>
+                    <li>Upload a CSV file with a "company_description" column</li>
+                    <li>Configure your OpenRouter API key</li>
+                    <li>Optionally adjust other settings</li>
+                </ul>
+            </div>
+        </div>
+
+        <!-- Real-time status updates via AJAX -->
+        <script>
+            let statusCheckInterval = null;
+            
+            function updateStatus() {
+                fetch('/status')
+                    .then(response => response.json())
+                    .then(data => {
+                        // Update status badge
+                        const statusBadge = document.getElementById('status-badge');
+                        statusBadge.textContent = data.status.toUpperCase();
+                        statusBadge.className = 'value status-' + data.status;
+                        
+                        // Update message
+                        document.getElementById('status-message').textContent = data.message;
+                        
+                        // Show/hide progress bar
+                        const progressContainer = document.getElementById('progress-container');
+                        if (data.status === 'processing') {
+                            progressContainer.style.display = 'flex';
+                            const progress = Math.round(data.progress || 0);
+                            document.getElementById('progress-fill').style.width = progress + '%';
+                            document.getElementById('progress-text').textContent = progress + '%';
+                        } else {
+                            progressContainer.style.display = 'none';
+                        }
+                        
+                        // Update current row info
+                        if (data.status === 'processing' && data.current_row) {
+                            document.getElementById('current-row-info').style.display = 'flex';
+                            document.getElementById('current-row').textContent = data.current_row + ' / ' + (data.total_rows || 0);
+                            document.getElementById('current-company').textContent = data.current_company || '-';
+                        } else {
+                            document.getElementById('current-row-info').style.display = 'none';
+                        }
+                        
+                        // Update time info
+                        if (data.status === 'processing' && data.elapsed_time) {
+                            document.getElementById('time-info').style.display = 'flex';
+                            document.getElementById('elapsed-time').textContent = data.elapsed_time || '-';
+                            document.getElementById('eta-time').textContent = data.eta || '-';
+                        } else {
+                            document.getElementById('time-info').style.display = 'none';
+                        }
+                        
+                        // Update rows info
+                        if (data.total_rows > 0) {
+                            document.getElementById('rows-info').style.display = 'flex';
+                            document.getElementById('total-rows').textContent = data.total_rows || 0;
+                            document.getElementById('processed-rows').textContent = data.processed_rows || 0;
+                            document.getElementById('error-rows').textContent = data.error_rows || 0;
+                        } else {
+                            document.getElementById('rows-info').style.display = 'none';
+                        }
+                        
+                        // Update cost info
+                        if (data.total_cost > 0) {
+                            document.getElementById('cost-info').style.display = 'flex';
+                            document.getElementById('total-cost').textContent = '$' + data.total_cost.toFixed(6);
+                            document.getElementById('avg-cost').textContent = '$' + (data.avg_cost_per_row || 0).toFixed(6);
+                        } else {
+                            document.getElementById('cost-info').style.display = 'none';
+                        }
+                        
+                        // Update stats
+                        if (data.total_tokens > 0 || data.success_rate > 0) {
+                            document.getElementById('stats-info').style.display = 'flex';
+                            document.getElementById('success-rate').textContent = (data.success_rate || 0).toFixed(1) + '%';
+                            document.getElementById('total-tokens').textContent = (data.total_tokens || 0).toLocaleString();
+                        } else {
+                            document.getElementById('stats-info').style.display = 'none';
+                        }
+                        
+                        // Update download button if completed
+                        if (data.status === 'completed' && data.output_file) {
+                            const downloadSection = document.querySelector('.download-section');
+                            if (downloadSection) {
+                                const filename = data.output_file.split('/').pop();
+                                downloadSection.innerHTML = '<a href="/download/' + filename + '" class="btn btn-download">📥 Download Processed File</a>';
+                                downloadSection.style.display = 'block';
+                            }
+                        }
+                        
+                        // Stop polling if completed or error
+                        if (data.status === 'completed' || data.status === 'error') {
+                            if (statusCheckInterval) {
+                                clearInterval(statusCheckInterval);
+                                statusCheckInterval = null;
+                            }
+                        }
+                    })
+                    .catch(error => {
+                        console.error('Error fetching status:', error);
+                    });
+            }
+            
+            // Start polling if processing
+            {% if status.status == "processing" %}
+            statusCheckInterval = setInterval(updateStatus, 1000); // Update every second
+            updateStatus(); // Initial update
+            {% endif %}
+            
+            // Also check when page loads
+            window.addEventListener('load', function() {
+                const currentStatus = '{{ status.status }}';
+                if (currentStatus === 'processing') {
+                    statusCheckInterval = setInterval(updateStatus, 1000);
+                    updateStatus();
+                }
+            });
+        </script>
+    </div>
+</body>
+</html>

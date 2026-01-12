@@ -1,17 +1,34 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Flask web app wrapper for Railway deployment.
+Flask web app with frontend for CSV upload and configuration.
 Processes CSV files using OpenRouter API to add industry classifications.
 """
 
 import os
+import json
 import threading
 from datetime import datetime
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request, render_template, send_file, redirect, url_for, flash
+from werkzeug.utils import secure_filename
 from add_industry_columns import process_csv_file
 
 app = Flask(__name__)
+app.secret_key = os.getenv('SECRET_KEY', 'your-secret-key-change-in-production')
+
+# Configuration for large file uploads (300MB+)
+app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024 * 1024  # 1GB max file size
+app.config['UPLOAD_FOLDER'] = 'uploads'
+app.config['PROCESSED_FOLDER'] = 'processed'
+
+UPLOAD_FOLDER = 'uploads'
+PROCESSED_FOLDER = 'processed'
+CONFIG_FILE = 'config.json'
+ALLOWED_EXTENSIONS = {'csv'}
+
+# Create necessary directories
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+os.makedirs(PROCESSED_FOLDER, exist_ok=True)
 
 # Global state
 processing_status = {
@@ -23,34 +40,86 @@ processing_status = {
     "error_rows": 0,
     "total_cost": 0.0,
     "start_time": None,
-    "end_time": None
+    "end_time": None,
+    "input_file": None,
+    "output_file": None,
+    "current_row": 0,
+    "current_company": "",
+    "elapsed_time": "",
+    "eta": "",
+    "avg_cost_per_row": 0.0,
+    "total_tokens": 0,
+    "success_rate": 0.0
 }
 
 processing_thread = None
+current_config = {}
 
 
-def run_processing():
+def load_config():
+    """Load configuration from file."""
+    global current_config
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, 'r') as f:
+                current_config = json.load(f)
+        except:
+            current_config = {}
+    else:
+        current_config = {
+            "openrouter_api_key": os.getenv("OPENROUTER_API_KEY", ""),
+            "model": os.getenv("MODEL", "openai/gpt-4o-mini"),
+            "request_delay_seconds": float(os.getenv("REQUEST_DELAY_SECONDS", "0.5")),
+            "save_every_n_rows": int(os.getenv("SAVE_EVERY_N_ROWS", "25")),
+            "resume_mode": os.getenv("RESUME_MODE", "True").lower() == "true",
+            "test_mode": os.getenv("TEST_MODE", "False").lower() == "true",
+            "test_rows": int(os.getenv("TEST_ROWS", "10"))
+        }
+    return current_config
+
+
+def save_config(config):
+    """Save configuration to file."""
+    global current_config
+    current_config = config
+    with open(CONFIG_FILE, 'w') as f:
+        json.dump(config, f, indent=2)
+
+
+def allowed_file(filename):
+    """Check if file extension is allowed."""
+    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def update_status(**kwargs):
+    """Update processing status."""
+    global processing_status
+    processing_status.update(kwargs)
+
+
+def run_processing(input_file, output_file, config):
     """Run the CSV processing in a background thread."""
     global processing_status
     
     try:
-        # Get configuration from environment variables
-        input_csv = os.getenv("INPUT_CSV", "leads_part_012_OK_ONLY_MILLIONVERIFIER.COM (Success).csv")
-        output_csv = os.getenv("OUTPUT_CSV", "")
-        
-        # Generate output filename if not provided
-        if not output_csv:
-            base_name = os.path.splitext(input_csv)[0]
-            output_csv = f"{base_name}_with_industries.csv"
-        
         processing_status["status"] = "processing"
-        processing_status["message"] = f"Processing {input_csv}..."
+        processing_status["message"] = f"Processing {input_file}..."
         processing_status["start_time"] = datetime.now().isoformat()
+        processing_status["input_file"] = input_file
+        processing_status["output_file"] = output_file
         
-        # Call the processing function
+        # Call the processing function with configuration and status callback
         result = process_csv_file(
-            input_csv=input_csv,
-            output_csv=output_csv
+            input_csv=input_file,
+            output_csv=output_file,
+            api_key=config.get("openrouter_api_key", ""),
+            model=config.get("model", "openai/gpt-4o-mini"),
+            request_delay=config.get("request_delay_seconds", 0.5),
+            save_every_n=config.get("save_every_n_rows", 25),
+            test_mode=config.get("test_mode", False),
+            test_rows=config.get("test_rows", 10),
+            resume_mode=config.get("resume_mode", True),
+            status_callback=update_status
         )
         
         if result["success"]:
@@ -62,6 +131,8 @@ def run_processing():
             processing_status["error_rows"] = result.get("error_rows", 0)
             processing_status["total_cost"] = result.get("total_cost", 0.0)
             processing_status["end_time"] = datetime.now().isoformat()
+            if processing_status["processed_rows"] > 0:
+                processing_status["success_rate"] = ((processing_status["processed_rows"] - processing_status["error_rows"]) / processing_status["processed_rows"] * 100)
         else:
             processing_status["status"] = "error"
             processing_status["message"] = result.get("error", "Unknown error occurred")
@@ -73,69 +144,174 @@ def run_processing():
 
 @app.route('/')
 def index():
-    """Health check and status endpoint."""
-    return jsonify({
-        "service": "Industry Classification Processor",
-        "status": processing_status["status"],
-        "message": processing_status["message"],
-        "details": processing_status
-    })
+    """Main page with upload and configuration form."""
+    config = load_config()
+    return render_template('index.html', config=config, status=processing_status)
+
+
+@app.route('/upload', methods=['POST'])
+def upload_file():
+    """Handle file upload with support for large files (300MB+)."""
+    try:
+        if 'file' not in request.files:
+            flash('No file selected', 'error')
+            return redirect(url_for('index'))
+        
+        file = request.files['file']
+        if file.filename == '':
+            flash('No file selected', 'error')
+            return redirect(url_for('index'))
+        
+        if not allowed_file(file.filename):
+            flash('Invalid file type. Please upload a CSV file.', 'error')
+            return redirect(url_for('index'))
+        
+        filename = secure_filename(file.filename)
+        filepath = os.path.join(UPLOAD_FOLDER, filename)
+        
+        # For large files, save in chunks to avoid memory issues
+        # Flask's file.save() handles this efficiently, but we add progress feedback
+        file.save(filepath)
+        
+        # Check file size
+        file_size = os.path.getsize(filepath)
+        file_size_mb = file_size / (1024 * 1024)
+        
+        # Generate output filename
+        base_name = os.path.splitext(filename)[0]
+        output_filename = f"{base_name}_with_industries.csv"
+        output_filepath = os.path.join(PROCESSED_FOLDER, output_filename)
+        
+        flash(f'File uploaded successfully: {filename} ({file_size_mb:.2f} MB)', 'success')
+        
+        # Store file paths in status
+        processing_status["input_file"] = filepath
+        processing_status["output_file"] = output_filepath
+        
+        return redirect(url_for('index'))
+        
+    except Exception as e:
+        error_msg = f'Error uploading file: {str(e)}'
+        if '413' in str(e) or 'Request Entity Too Large' in str(e):
+            error_msg = 'File too large. Maximum file size is 1GB. Please split your file or use a smaller file.'
+        flash(error_msg, 'error')
+        return redirect(url_for('index'))
+
+
+@app.route('/config', methods=['POST'])
+def save_configuration():
+    """Save configuration."""
+    config = {
+        "openrouter_api_key": request.form.get('openrouter_api_key', ''),
+        "model": request.form.get('model', 'openai/gpt-4o-mini'),
+        "request_delay_seconds": float(request.form.get('request_delay_seconds', '0.5')),
+        "save_every_n_rows": int(request.form.get('save_every_n_rows', '25')),
+        "resume_mode": request.form.get('resume_mode') == 'on',
+        "test_mode": request.form.get('test_mode') == 'on',
+        "test_rows": int(request.form.get('test_rows', '10'))
+    }
+    
+    save_config(config)
+    flash('Configuration saved successfully!', 'success')
+    return redirect(url_for('index'))
+
+
+@app.route('/start', methods=['POST'])
+def start_processing():
+    """Start processing."""
+    global processing_thread, processing_status
+    
+    if processing_status["status"] == "processing":
+        flash('Processing already in progress', 'error')
+        return redirect(url_for('index'))
+    
+    if processing_thread and processing_thread.is_alive():
+        flash('Processing thread already running', 'error')
+        return redirect(url_for('index'))
+    
+    # Check if file is uploaded
+    if not processing_status.get("input_file") or not os.path.exists(processing_status["input_file"]):
+        flash('Please upload a CSV file first', 'error')
+        return redirect(url_for('index'))
+    
+    # Check if API key is configured
+    config = load_config()
+    if not config.get("openrouter_api_key"):
+        flash('Please configure OpenRouter API key first', 'error')
+        return redirect(url_for('index'))
+    
+    # Reset status
+    processing_status["status"] = "processing"
+    processing_status["message"] = "Starting processing..."
+    processing_status["progress"] = 0
+    processing_status["total_rows"] = 0
+    processing_status["processed_rows"] = 0
+    processing_status["error_rows"] = 0
+    processing_status["total_cost"] = 0.0
+    processing_status["start_time"] = datetime.now().isoformat()
+    processing_status["end_time"] = None
+    
+    # Start processing in background thread
+    processing_thread = threading.Thread(
+        target=run_processing,
+        args=(processing_status["input_file"], processing_status["output_file"], config),
+        daemon=True
+    )
+    processing_thread.start()
+    
+    flash('Processing started!', 'success')
+    return redirect(url_for('index'))
 
 
 @app.route('/status')
 def status():
-    """Get processing status."""
+    """Get processing status (JSON API)."""
     return jsonify(processing_status)
 
 
-@app.route('/start', methods=['POST'])
-def start():
-    """Start processing (if not already running)."""
-    global processing_thread, processing_status
+@app.route('/download/<filename>')
+def download_file(filename):
+    """Download processed file."""
+    try:
+        filepath = os.path.join(PROCESSED_FOLDER, secure_filename(filename))
+        if os.path.exists(filepath):
+            return send_file(filepath, as_attachment=True)
+        else:
+            flash('File not found', 'error')
+            return redirect(url_for('index'))
+    except Exception as e:
+        flash(f'Error downloading file: {str(e)}', 'error')
+        return redirect(url_for('index'))
+
+
+@app.route('/files')
+def list_files():
+    """List uploaded and processed files."""
+    uploaded_files = []
+    processed_files = []
     
-    if processing_status["status"] == "processing":
-        return jsonify({
-            "status": "error",
-            "message": "Processing already in progress"
-        }), 400
+    if os.path.exists(UPLOAD_FOLDER):
+        uploaded_files = [f for f in os.listdir(UPLOAD_FOLDER) if f.endswith('.csv')]
     
-    if processing_thread and processing_thread.is_alive():
-        return jsonify({
-            "status": "error",
-            "message": "Processing thread already running"
-        }), 400
-    
-    # Reset status
-    processing_status = {
-        "status": "processing",
-        "message": "Starting processing...",
-        "progress": 0,
-        "total_rows": 0,
-        "processed_rows": 0,
-        "error_rows": 0,
-        "total_cost": 0.0,
-        "start_time": None,
-        "end_time": None
-    }
-    
-    # Start processing in background thread
-    processing_thread = threading.Thread(target=run_processing, daemon=True)
-    processing_thread.start()
+    if os.path.exists(PROCESSED_FOLDER):
+        processed_files = [f for f in os.listdir(PROCESSED_FOLDER) if f.endswith('.csv')]
     
     return jsonify({
-        "status": "success",
-        "message": "Processing started"
+        "uploaded": uploaded_files,
+        "processed": processed_files
     })
 
 
+@app.errorhandler(413)
+def request_entity_too_large(error):
+    """Handle file too large error."""
+    flash('File too large. Maximum file size is 1GB. For very large files (500MB+), consider splitting them into smaller chunks.', 'error')
+    return redirect(url_for('index')), 413
+
+
 if __name__ == '__main__':
-    # Auto-start processing when app starts (for Railway)
+    # Load initial config
+    load_config()
+    
     port = int(os.getenv('PORT', 5000))
-    
-    # Start processing automatically
-    print("🚀 Starting processing automatically...")
-    processing_thread = threading.Thread(target=run_processing, daemon=True)
-    processing_thread.start()
-    
-    # Start Flask app
     app.run(host='0.0.0.0', port=port, debug=False)

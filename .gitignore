@@ -23,7 +23,7 @@ wheels/
 .installed.cfg
 *.egg
 
-# CSV files (optional - remove if you want to commit CSV files)
+# CSV files (uploaded files are stored in uploads/ and processed/ folders)
 *.csv
 !example*.csv
 
@@ -48,3 +48,8 @@ Thumbs.db
 
 # Railway
 .railway/
+
+# Uploads and processed files
+uploads/
+processed/
+config.json

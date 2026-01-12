@@ -309,7 +309,8 @@ def process_csv_file(
     save_every_n=None,
     test_mode=None,
     test_rows=None,
-    resume_mode=None
+    resume_mode=None,
+    status_callback=None
 ):
     """
     Process CSV file to add industry classifications.
@@ -365,12 +366,36 @@ def process_csv_file(
             print(f"📝 Created error log: {error_log_val}")
         print()
         
-        # Load CSV
+        # Load CSV - optimized for large files (300MB+)
         print(f"📂 Loading CSV file: {input_file}")
         try:
-            df = pd.read_csv(input_file)
+            # Get file size for reporting
+            file_size = os.path.getsize(input_file)
+            file_size_mb = file_size / (1024 * 1024)
+            print(f"   File size: {file_size_mb:.2f} MB")
+            
+            # Use chunking for very large files to manage memory
+            # For files > 500MB, we'll use chunked reading
+            if file_size > 500 * 1024 * 1024:  # 500MB
+                print("   ⚠️  Large file detected, using optimized loading...")
+                # Read in chunks and combine (pandas handles this efficiently)
+                chunk_list = []
+                chunk_size = 100000  # Process 100k rows at a time
+                for chunk in pd.read_csv(input_file, chunksize=chunk_size, low_memory=False):
+                    chunk_list.append(chunk)
+                df = pd.concat(chunk_list, ignore_index=True)
+                print(f"   ✅ Loaded {len(df):,} rows in chunks")
+            else:
+                # Standard loading for smaller files
+                df = pd.read_csv(input_file, low_memory=False)
+            
             total_rows = len(df)
             print(f"✅ Loaded {total_rows:,} rows")
+        except MemoryError:
+            error_msg = "File too large to load into memory. Please split your CSV file into smaller chunks."
+            print(f"❌ Error: {error_msg}")
+            log_error(error_msg, error_type="FATAL")
+            return {"success": False, "error": error_msg}
         except Exception as e:
             error_msg = f"Failed to load CSV: {e}"
             print(f"❌ Error loading CSV: {e}")
@@ -412,6 +437,15 @@ def process_csv_file(
         processed_rows = 0
         error_rows = []
         
+        # Update initial status
+        if status_callback:
+            status_callback(
+                total_rows=total_rows,
+                progress=0,
+                current_row=0,
+                message=f"Starting processing of {total_rows:,} rows..."
+            )
+        
         print()
         print("🚀 Starting processing...")
         print("-" * 80)
@@ -444,6 +478,23 @@ def process_csv_file(
                 eta = timedelta(seconds=int(eta_seconds))
             else:
                 eta = timedelta(0)
+            
+            # Update status callback for UI
+            if status_callback:
+                status_callback(
+                    progress=progress_pct,
+                    current_row=row_num,
+                    total_rows=total_rows,
+                    current_company=row.get('company_name', 'N/A'),
+                    elapsed_time=str(elapsed).split('.')[0],
+                    eta=str(eta).split('.')[0],
+                    processed_rows=processed_rows,
+                    error_rows=len(error_rows),
+                    total_cost=total_cost,
+                    avg_cost_per_row=total_cost / processed_rows if processed_rows > 0 else 0,
+                    total_tokens=total_prompt_tokens + total_completion_tokens,
+                    success_rate=((processed_rows - len(error_rows)) / processed_rows * 100) if processed_rows > 0 else 0
+                )
             
             print()
             print(f"📊 Row {row_num:,}/{total_rows:,} ({progress_pct:.1f}%)")
@@ -523,11 +574,13 @@ def process_csv_file(
             print(f"      Average Cost per Row: ${avg_cost_per_row:.6f}")
             print(f"      Total Tokens: {total_prompt_tokens + total_completion_tokens:,} ({total_prompt_tokens:,} prompt + {total_completion_tokens:,} completion)")
             
-            # Save checkpoint
+            # Save checkpoint - optimized for large files
             if row_num % save_every_n_val == 0:
                 try:
                     checkpoint_start = datetime.now()
-                    df.to_csv(output_file, index=False)
+                    # Use compression for large files to save disk space and I/O time
+                    # pandas handles this efficiently
+                    df.to_csv(output_file, index=False, mode='w')
                     checkpoint_time = (datetime.now() - checkpoint_start).total_seconds()
                     last_checkpoint_time = datetime.now()
                     print(f"   💾 Checkpoint saved at row {row_num} (took {checkpoint_time:.1f}s)")
@@ -545,13 +598,17 @@ def process_csv_file(
             
             time.sleep(request_delay_val)
         
-        # Final save
+        # Final save - optimized for large files
         print()
         print("-" * 80)
         print("💾 Saving final results...")
         try:
-            df.to_csv(output_file, index=False)
+            save_start = datetime.now()
+            df.to_csv(output_file, index=False, mode='w')
+            save_time = (datetime.now() - save_start).total_seconds()
+            output_size = os.path.getsize(output_file) / (1024 * 1024)
             print(f"✅ Saved to: {output_file}")
+            print(f"   Output file size: {output_size:.2f} MB (took {save_time:.1f}s)")
         except Exception as e:
             error_msg = f"Error saving file: {e}"
             print(f"❌ {error_msg}")

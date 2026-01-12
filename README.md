@@ -8,13 +8,23 @@ This script adds two new columns ("Specific Industry" and "Industry Category") t
 
 📖 **See [RAILWAY_DEPLOYMENT.md](./RAILWAY_DEPLOYMENT.md) for complete deployment instructions.**
 
+### ✨ New: Web Interface!
+
+**No more CLI or volumes needed!** The app now includes a beautiful web interface where you can:
+- 📁 Upload CSV files directly through your browser
+- ⚙️ Configure API keys and settings via web form
+- 📊 Monitor processing progress in real-time
+- 📥 Download processed files when complete
+
+Just deploy to Railway and visit your app URL - everything is handled through the web interface!
+
 ### Quick Deployment Steps:
 1. Push code to GitHub
 2. Connect Railway to your GitHub repo
-3. Set environment variables (INPUT_CSV, OUTPUT_CSV, OPENROUTER_API_KEY)
-4. Deploy! Processing starts automatically
+3. Deploy! No environment variables needed - configure everything via web UI
+4. Visit your Railway URL and start uploading files
 
-For multiple CSV files, create multiple Railway services with different INPUT_CSV values.
+For multiple CSV files, create multiple Railway services - each with its own web interface.
 
 ## Setup
 
