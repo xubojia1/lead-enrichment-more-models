@@ -478,14 +478,21 @@
             <h2>🚀 Actions</h2>
             <form action="{{ url_for('start_processing') }}" method="post" class="action-form" style="display: inline-block; margin-right: 10px;">
                 <button type="submit" class="btn btn-success" id="start-btn"
-                        {% if status.status == "processing" %}disabled{% endif %}>
+                        {% if status.status == "processing" or status.status == "stopping" %}disabled{% endif %}>
                     ▶️ Start Processing
                 </button>
             </form>
-            {% if status.status == "error" or status.status == "completed" or (status.status == "processing" and not status.get('thread_alive', True)) %}
+            {% if status.status == "processing" %}
+            <form action="{{ url_for('stop_processing') }}" method="post" class="action-form" style="display: inline-block; margin-right: 10px;">
+                <button type="submit" class="btn btn-warning" id="stop-btn">
+                    ⏹️ Stop Processing
+                </button>
+            </form>
+            {% endif %}
+            {% if status.status == "error" or status.status == "completed" or status.status == "stopped" %}
             <form action="{{ url_for('reset_status') }}" method="post" class="action-form" style="display: inline-block; margin-right: 10px;">
-                <button type="submit" class="btn btn-primary">
-                    🔄 Reset Status
+                <button type="submit" class="btn btn-secondary" id="reset-btn">
+                    🔄 Reset & Clear
                 </button>
             </form>
             {% endif %}
@@ -619,22 +626,45 @@
                         
                         // Update Start button state
                         const startBtn = document.getElementById('start-btn');
+                        const stopBtn = document.getElementById('stop-btn');
+                        const resetBtn = document.getElementById('reset-btn');
+                        
                         if (startBtn) {
-                            const isProcessing = data.status === 'processing' && (data.thread_alive === true || data.thread_alive === undefined);
+                            const isProcessing = (data.status === 'processing' || data.status === 'stopping') && (data.thread_alive === true || data.thread_alive === undefined);
                             if (isProcessing) {
                                 // Processing is active
                                 startBtn.disabled = true;
-                                startBtn.textContent = '⏸️ Processing...';
+                                if (data.status === 'stopping') {
+                                    startBtn.textContent = '⏹️ Stopping...';
+                                } else {
+                                    startBtn.textContent = '⏸️ Processing...';
+                                }
                             } else {
-                                // Not processing - enable button (idle, completed, or error)
+                                // Not processing - enable button (idle, completed, error, or stopped)
                                 startBtn.disabled = false;
                                 if (data.status === 'completed') {
                                     startBtn.textContent = '▶️ Process Again';
-                                } else if (data.status === 'idle') {
-                                    startBtn.textContent = '▶️ Start Processing';
                                 } else {
                                     startBtn.textContent = '▶️ Start Processing';
                                 }
+                            }
+                        }
+                        
+                        // Show/hide Stop button
+                        if (stopBtn && stopBtn.parentElement) {
+                            if (data.status === 'processing' && (data.thread_alive === true || data.thread_alive === undefined)) {
+                                stopBtn.parentElement.style.display = 'inline-block';
+                            } else {
+                                stopBtn.parentElement.style.display = 'none';
+                            }
+                        }
+                        
+                        // Show/hide Reset button
+                        if (resetBtn && resetBtn.parentElement) {
+                            if (data.status === 'error' || data.status === 'completed' || data.status === 'stopped') {
+                                resetBtn.parentElement.style.display = 'inline-block';
+                            } else {
+                                resetBtn.parentElement.style.display = 'none';
                             }
                         }
                         
@@ -654,8 +684,8 @@
                             }
                         }
                         
-                        // Stop polling if completed or error (but keep button enabled)
-                        if (data.status === 'completed' || data.status === 'error') {
+                        // Stop polling if completed, error, or stopped (but keep button enabled)
+                        if (data.status === 'completed' || data.status === 'error' || data.status === 'stopped') {
                             if (statusCheckInterval) {
                                 clearInterval(statusCheckInterval);
                                 statusCheckInterval = null;

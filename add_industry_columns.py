@@ -418,7 +418,8 @@ def process_csv_file(
     test_rows=None,
     resume_mode=None,
     status_callback=None,
-    max_workers=None
+    max_workers=None,
+    stop_flag=None
 ):
     """
     Process CSV file to add industry classifications.
@@ -624,12 +625,23 @@ def process_csv_file(
         
         # Process rows in parallel using ThreadPoolExecutor
         completed_count = 0
+        stop_requested = False
+        
         with ThreadPoolExecutor(max_workers=max_workers_val) as executor:
             # Submit all tasks
             future_to_row = {executor.submit(process_single_row, task): task for task in row_tasks}
             
             # Process completed tasks as they finish
             for future in as_completed(future_to_row):
+                # Check for stop signal
+                if stop_flag and stop_flag.is_set():
+                    stop_requested = True
+                    print("\n⚠️  Stop signal received. Finishing current batch and stopping...")
+                    # Cancel remaining futures
+                    for f in future_to_row:
+                        if not f.done():
+                            f.cancel()
+                    break
                 task = future_to_row[future]
                 idx, row_num, row_data, _ = task
                 
@@ -712,6 +724,25 @@ def process_csv_file(
                     with processed_rows_lock:
                         error_rows.append(row_num)
                     completed_count += 1
+            
+            # If stopped, return early
+            if stop_requested:
+                print(f"\n⏹️  Processing stopped at {completed_count:,}/{rows_to_process:,} rows")
+                print("💾 Saving partial results...")
+                try:
+                    df.to_csv(output_file, index=False, mode='w')
+                    print(f"✅ Partial results saved to {output_file}")
+                except Exception as e:
+                    print(f"⚠️  Could not save partial results: {e}")
+                
+                return {
+                    "success": False,
+                    "error": "Processing stopped by user",
+                    "total_rows": total_rows,
+                    "processed_rows": processed_rows,
+                    "error_rows": len(error_rows),
+                    "total_cost": total_cost
+                }
         
         # Final save - optimized for large files
         print()

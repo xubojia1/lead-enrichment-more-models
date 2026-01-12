@@ -57,6 +57,7 @@ processing_status = {
 
 processing_thread = None
 current_config = {}
+stop_processing_flag = threading.Event()  # Flag to signal processing to stop
 
 
 def load_config():
@@ -103,9 +104,11 @@ def update_status(**kwargs):
 
 def run_processing(input_file, output_file, config):
     """Run the CSV processing in a background thread."""
-    global processing_status
+    global processing_status, stop_processing_flag
     
     try:
+        # Clear stop flag at start
+        stop_processing_flag.clear()
         # Ensure status is set to processing (in case it wasn't set properly)
         processing_status["status"] = "processing"
         processing_status["message"] = f"Processing {os.path.basename(input_file)}..."
@@ -135,8 +138,17 @@ def run_processing(input_file, output_file, config):
             test_rows=config.get("test_rows", 10),
             resume_mode=config.get("resume_mode", True),
             status_callback=update_status,
-            max_workers=config.get("max_workers", 5)  # Parallel processing workers
+            max_workers=config.get("max_workers", 5),  # Parallel processing workers
+            stop_flag=stop_processing_flag  # Pass stop flag for graceful shutdown
         )
+        
+        # Check if processing was stopped
+        if stop_processing_flag.is_set():
+            processing_status["status"] = "stopped"
+            processing_status["message"] = "Processing was stopped by user."
+            processing_status["end_time"] = datetime.now().isoformat()
+            flash('Processing stopped successfully', 'info')
+            return
         
         if result["success"]:
             processing_status["status"] = "completed"
@@ -546,25 +558,70 @@ def status():
     return jsonify(status_response)
 
 
-@app.route('/reset', methods=['POST'])
-def reset_status():
-    """Reset processing status (useful after crashes)."""
-    global processing_status, processing_thread
+@app.route('/stop', methods=['POST'])
+def stop_processing():
+    """Stop current processing."""
+    global processing_thread, stop_processing_flag, processing_status
     
-    # Only allow reset if thread is not alive
     thread_alive = processing_thread.is_alive() if processing_thread else False
-    if thread_alive:
-        flash('Cannot reset while processing is active', 'error')
+    
+    if not thread_alive:
+        flash('No processing is currently running', 'info')
         return redirect(url_for('index'))
     
-    # Keep the input file if it exists, but reset everything else
+    # Set stop flag
+    stop_processing_flag.set()
+    
+    # Update status
+    processing_status["status"] = "stopping"
+    processing_status["message"] = "Stopping processing... Please wait."
+    
+    flash('Stop signal sent. Processing will stop after current batch completes.', 'info')
+    return redirect(url_for('index'))
+
+
+@app.route('/reset', methods=['POST'])
+def reset_status():
+    """Reset processing status and stop any active processing."""
+    global processing_status, processing_thread, stop_processing_flag
+    
+    # Stop any active processing
+    thread_alive = processing_thread.is_alive() if processing_thread else False
+    if thread_alive:
+        stop_processing_flag.set()
+        # Wait a moment for thread to stop (but don't block too long)
+        import time
+        for _ in range(10):  # Wait up to 1 second
+            if not processing_thread.is_alive():
+                break
+            time.sleep(0.1)
+    
+    # Clear stop flag for next run
+    stop_processing_flag.clear()
+    
+    # Reset processing thread reference
+    processing_thread = None
+    
+    # Check if user wants to clear uploaded file too (from query param)
+    clear_file = request.args.get('clear_file', 'false').lower() == 'true'
+    
+    # Keep or clear the input file based on user preference
     input_file = processing_status.get("input_file")
     output_file = processing_status.get("output_file")
     
-    # Reset status but keep file paths
+    # Optionally remove uploaded file if requested
+    if clear_file and input_file and os.path.exists(input_file):
+        try:
+            os.remove(input_file)
+            input_file = None
+            flash('Uploaded file removed', 'info')
+        except Exception as e:
+            flash(f'Could not remove file: {str(e)}', 'warning')
+    
+    # Reset status
     processing_status = {
         "status": "idle",
-        "message": "Ready to process" + (f" ({os.path.basename(input_file)})" if input_file else ""),
+        "message": "Ready to process" + (f" ({os.path.basename(input_file)})" if input_file else ". Upload a file to begin."),
         "progress": 0,
         "total_rows": 0,
         "processed_rows": 0,
@@ -572,7 +629,7 @@ def reset_status():
         "total_cost": 0.0,
         "start_time": None,
         "end_time": None,
-        "input_file": input_file,  # Keep uploaded file
+        "input_file": input_file,  # Keep uploaded file unless cleared
         "output_file": output_file,  # Keep output path (will be regenerated on start)
         "current_row": 0,
         "current_company": "",
