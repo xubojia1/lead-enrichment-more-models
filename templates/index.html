@@ -288,17 +288,22 @@
                             }, 1000);
                         }
                     } else {
-                        // Error
+                        // Error - show detailed error message
+                        let errorMessage = 'Upload failed';
                         try {
                             const response = JSON.parse(xhr.responseText);
-                            progressFill.style.background = '#dc3545';
-                            progressText.textContent = 'Upload failed';
-                            statusText.textContent = 'Error: ' + (response.error || xhr.statusText);
+                            errorMessage = response.error || xhr.statusText || 'Unknown error';
                         } catch (e) {
-                            progressFill.style.background = '#dc3545';
-                            progressText.textContent = 'Upload failed';
-                            statusText.textContent = 'Error: ' + xhr.statusText;
+                            errorMessage = xhr.statusText || 'Unknown error';
+                            if (xhr.responseText) {
+                                console.error('Server response:', xhr.responseText);
+                            }
                         }
+                        
+                        progressFill.style.background = '#dc3545';
+                        progressText.textContent = 'Upload failed';
+                        statusText.textContent = 'Error: ' + errorMessage;
+                        console.error('Upload failed:', xhr.status, xhr.statusText, xhr.responseText);
                         btn.disabled = false;
                         btn.textContent = 'Upload File';
                     }
@@ -308,10 +313,23 @@
                 xhr.addEventListener('error', function() {
                     progressFill.style.background = '#dc3545';
                     progressText.textContent = 'Upload failed';
-                    statusText.textContent = 'Network error occurred';
+                    statusText.textContent = 'Network error occurred. Please check your connection and try again.';
+                    console.error('Upload error:', xhr.status, xhr.statusText, xhr.responseText);
                     btn.disabled = false;
                     btn.textContent = 'Upload File';
                 });
+                
+                // Handle timeout
+                xhr.addEventListener('timeout', function() {
+                    progressFill.style.background = '#dc3545';
+                    progressText.textContent = 'Upload timeout';
+                    statusText.textContent = 'Upload took too long. Please try again with a smaller file or check your connection.';
+                    btn.disabled = false;
+                    btn.textContent = 'Upload File';
+                });
+                
+                // Set timeout for very large files (30 minutes)
+                xhr.timeout = 30 * 60 * 1000;
                 
                 // Handle abort
                 xhr.addEventListener('abort', function() {

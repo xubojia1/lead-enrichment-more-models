@@ -243,9 +243,6 @@ def upload_file():
             "success_rate": 0.0
         }
         
-        # Check if this is an AJAX request
-        is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
-        
         if is_ajax:
             return jsonify({
                 "success": True,
@@ -258,12 +255,17 @@ def upload_file():
         return redirect(url_for('index'))
         
     except Exception as e:
+        import traceback
         error_msg = f'Error uploading file: {str(e)}'
+        error_details = traceback.format_exc()
+        
+        # Log the full error for debugging
+        print(f"Upload error: {error_msg}")
+        print(f"Error details: {error_details}")
+        
         if '413' in str(e) or 'Request Entity Too Large' in str(e):
             error_msg = 'File too large. Maximum file size is 1GB. Please split your file or use a smaller file.'
         
-        # Check if AJAX request
-        is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
         if is_ajax:
             return jsonify({"success": False, "error": error_msg}), 500
         
@@ -474,8 +476,16 @@ def list_files():
 @app.errorhandler(413)
 def request_entity_too_large(error):
     """Handle file too large error."""
-    flash('File too large. Maximum file size is 1GB. For very large files (500MB+), consider splitting them into smaller chunks.', 'error')
-    return redirect(url_for('index')), 413
+    # Check if this is an AJAX request
+    is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+    
+    error_msg = 'File too large. Maximum file size is 1GB. For very large files (500MB+), consider splitting them into smaller chunks.'
+    
+    if is_ajax:
+        return jsonify({"success": False, "error": error_msg}), 413
+    
+    flash(error_msg, 'error')
+    return redirect(url_for('index'))
 
 
 if __name__ == '__main__':
