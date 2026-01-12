@@ -131,8 +131,12 @@
             {% if status.input_file %}
             <div class="file-info">
                 <strong>Current File:</strong> {{ status.input_file.split('/')[-1] }}
-                {% if status.input_file %}
-                <br><small>File ready for processing</small>
+                {% if status.status == "idle" %}
+                <br><small>✅ File ready for processing</small>
+                {% elif status.status == "completed" %}
+                <br><small>✅ Processing complete. Click "Reset Status" to process again or upload a new file.</small>
+                {% elif status.status == "processing" %}
+                <br><small>⏸️ Processing in progress...</small>
                 {% endif %}
             </div>
             {% endif %}
@@ -238,8 +242,8 @@
                     ▶️ Start Processing
                 </button>
             </form>
-            {% if status.status == "error" or (status.status == "processing" and not status.get('thread_alive', True)) %}
-            <form action="{{ url_for('reset_status') }}" method="post" class="action-form" style="display: inline-block;">
+            {% if status.status == "error" or status.status == "completed" or (status.status == "processing" and not status.get('thread_alive', True)) %}
+            <form action="{{ url_for('reset_status') }}" method="post" class="action-form" style="display: inline-block; margin-right: 10px;">
                 <button type="submit" class="btn btn-primary">
                     🔄 Reset Status
                 </button>
@@ -248,6 +252,7 @@
             {% if status.status == "completed" %}
             <div style="margin-top: 15px; padding: 10px; background: rgba(40, 167, 69, 0.2); border-radius: 8px; border-left: 4px solid #28a745;">
                 <strong>✅ Processing Complete!</strong> You can now upload a new file or process the same file again.
+                <br><small>Click "Reset Status" above to clear this message and start fresh.</small>
             </div>
             {% endif %}
             <div class="info-box">
@@ -375,14 +380,19 @@
                         // Update Start button state
                         const startBtn = document.getElementById('start-btn');
                         if (startBtn) {
-                            if (data.status === 'processing' && (data.thread_alive === true || data.thread_alive === undefined)) {
+                            const isProcessing = data.status === 'processing' && (data.thread_alive === true || data.thread_alive === undefined);
+                            if (isProcessing) {
                                 // Processing is active
                                 startBtn.disabled = true;
                                 startBtn.textContent = '⏸️ Processing...';
                             } else {
-                                // Not processing - enable button
+                                // Not processing - enable button (idle, completed, or error)
                                 startBtn.disabled = false;
-                                startBtn.textContent = '▶️ Start Processing';
+                                if (data.status === 'completed') {
+                                    startBtn.textContent = '▶️ Process Again';
+                                } else {
+                                    startBtn.textContent = '▶️ Start Processing';
+                                }
                             }
                         }
                         

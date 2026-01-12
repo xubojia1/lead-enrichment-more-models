@@ -166,6 +166,8 @@ def index():
 @app.route('/upload', methods=['POST'])
 def upload_file():
     """Handle file upload with support for large files (300MB+)."""
+    global processing_thread, processing_status
+    
     try:
         if 'file' not in request.files:
             flash('No file selected', 'error')
@@ -178,6 +180,12 @@ def upload_file():
         
         if not allowed_file(file.filename):
             flash('Invalid file type. Please upload a CSV file.', 'error')
+            return redirect(url_for('index'))
+        
+        # Check if processing is running
+        thread_alive = processing_thread.is_alive() if processing_thread else False
+        if thread_alive:
+            flash('Cannot upload new file while processing is in progress. Please wait or reset status.', 'error')
             return redirect(url_for('index'))
         
         filename = secure_filename(file.filename)
@@ -196,11 +204,29 @@ def upload_file():
         output_filename = f"{base_name}_with_industries.csv"
         output_filepath = os.path.join(PROCESSED_FOLDER, output_filename)
         
-        flash(f'File uploaded successfully: {filename} ({file_size_mb:.2f} MB)', 'success')
+        # Reset status for new file upload
+        processing_status = {
+            "status": "idle",
+            "message": "File uploaded. Ready to process.",
+            "progress": 0,
+            "total_rows": 0,
+            "processed_rows": 0,
+            "error_rows": 0,
+            "total_cost": 0.0,
+            "start_time": None,
+            "end_time": None,
+            "input_file": filepath,
+            "output_file": output_filepath,
+            "current_row": 0,
+            "current_company": "",
+            "elapsed_time": "",
+            "eta": "",
+            "avg_cost_per_row": 0.0,
+            "total_tokens": 0,
+            "success_rate": 0.0
+        }
         
-        # Store file paths in status
-        processing_status["input_file"] = filepath
-        processing_status["output_file"] = output_filepath
+        flash(f'File uploaded successfully: {filename} ({file_size_mb:.2f} MB)', 'success')
         
         return redirect(url_for('index'))
         
@@ -258,6 +284,17 @@ def start_processing():
         flash('Please configure OpenRouter API key first', 'error')
         return redirect(url_for('index'))
     
+    # Get input file
+    input_file = processing_status.get("input_file")
+    if not input_file or not os.path.exists(input_file):
+        flash('Please upload a CSV file first', 'error')
+        return redirect(url_for('index'))
+    
+    # Generate new output filename (always create fresh output for new processing)
+    base_name = os.path.splitext(os.path.basename(input_file))[0]
+    output_filename = f"{base_name}_with_industries.csv"
+    output_file = os.path.join(PROCESSED_FOLDER, output_filename)
+    
     # Reset status completely for new processing
     processing_status = {
         "status": "processing",
@@ -269,8 +306,8 @@ def start_processing():
         "total_cost": 0.0,
         "start_time": datetime.now().isoformat(),
         "end_time": None,
-        "input_file": processing_status.get("input_file"),  # Keep current file
-        "output_file": None,  # Will be set by run_processing
+        "input_file": input_file,
+        "output_file": output_file,
         "current_row": 0,
         "current_company": "",
         "elapsed_time": "",
@@ -279,13 +316,6 @@ def start_processing():
         "total_tokens": 0,
         "success_rate": 0.0
     }
-    
-    # Generate new output filename
-    input_file = processing_status["input_file"]
-    base_name = os.path.splitext(os.path.basename(input_file))[0]
-    output_filename = f"{base_name}_with_industries.csv"
-    output_file = os.path.join(PROCESSED_FOLDER, output_filename)
-    processing_status["output_file"] = output_file
     
     # Start processing in background thread
     processing_thread = threading.Thread(
@@ -334,16 +364,19 @@ def reset_status():
     global processing_status, processing_thread
     
     # Only allow reset if thread is not alive
-    if processing_thread and processing_thread.is_alive():
-        return jsonify({
-            "status": "error",
-            "message": "Cannot reset while processing is active"
-        }), 400
+    thread_alive = processing_thread.is_alive() if processing_thread else False
+    if thread_alive:
+        flash('Cannot reset while processing is active', 'error')
+        return redirect(url_for('index'))
     
-    # Reset status
+    # Keep the input file if it exists, but reset everything else
+    input_file = processing_status.get("input_file")
+    output_file = processing_status.get("output_file")
+    
+    # Reset status but keep file paths
     processing_status = {
         "status": "idle",
-        "message": "Ready to process",
+        "message": "Ready to process" + (f" ({os.path.basename(input_file)})" if input_file else ""),
         "progress": 0,
         "total_rows": 0,
         "processed_rows": 0,
@@ -351,8 +384,8 @@ def reset_status():
         "total_cost": 0.0,
         "start_time": None,
         "end_time": None,
-        "input_file": None,
-        "output_file": None,
+        "input_file": input_file,  # Keep uploaded file
+        "output_file": output_file,  # Keep output path (will be regenerated on start)
         "current_row": 0,
         "current_company": "",
         "elapsed_time": "",
@@ -362,7 +395,7 @@ def reset_status():
         "success_rate": 0.0
     }
     
-    flash('Status reset successfully', 'success')
+    flash('Status reset successfully. You can now start processing again.', 'success')
     return redirect(url_for('index'))
 
 
