@@ -10,6 +10,7 @@ import requests
 import time
 import json
 import os
+import csv
 from datetime import datetime, timedelta
 from typing import Tuple, Optional, Dict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -482,7 +483,7 @@ def process_csv_file(
             print(f"📝 Created error log: {error_log_val}")
         print()
         
-        # Load CSV - optimized for large files (300MB+)
+        # Load CSV - optimized for large files (300MB+) with error handling
         print(f"📂 Loading CSV file: {input_file}")
         try:
             # Get file size for reporting
@@ -490,31 +491,99 @@ def process_csv_file(
             file_size_mb = file_size / (1024 * 1024)
             print(f"   File size: {file_size_mb:.2f} MB")
             
+            # CSV reading parameters for handling malformed rows
+            csv_params = {
+                'low_memory': False,
+                'on_bad_lines': 'skip',  # Skip malformed rows (pandas 1.3+)
+                'encoding': 'utf-8',
+                'quoting': csv.QUOTE_MINIMAL,
+                'escapechar': '\\',
+                'doublequote': True,
+                'skipinitialspace': True,
+            }
+            
+            # Try pandas 1.3+ syntax first, fallback to older syntax
+            try:
+                # Test if on_bad_lines is supported (pandas 1.3+)
+                test_read = pd.read_csv(input_file, nrows=1, **{k: v for k, v in csv_params.items() if k != 'on_bad_lines'})
+                # If that works, use on_bad_lines
+                csv_params_use = csv_params
+            except TypeError:
+                # Older pandas - use error_bad_lines instead
+                csv_params_use = {k: v for k, v in csv_params.items() if k != 'on_bad_lines'}
+                csv_params_use['error_bad_lines'] = False
+                csv_params_use['warn_bad_lines'] = True
+            
             # Use chunking for very large files to manage memory
             # For files > 500MB, we'll use chunked reading
             if file_size > 500 * 1024 * 1024:  # 500MB
                 print("   ⚠️  Large file detected, using optimized loading...")
+                print("   🔧 Using lenient CSV parsing to handle malformed rows...")
                 # Read in chunks and combine (pandas handles this efficiently)
                 chunk_list = []
                 chunk_size = 100000  # Process 100k rows at a time
-                for chunk in pd.read_csv(input_file, chunksize=chunk_size, low_memory=False):
-                    chunk_list.append(chunk)
-                df = pd.concat(chunk_list, ignore_index=True)
-                print(f"   ✅ Loaded {len(df):,} rows in chunks")
+                skipped_rows = 0
+                
+                try:
+                    for chunk_num, chunk in enumerate(pd.read_csv(input_file, chunksize=chunk_size, **csv_params_use)):
+                        chunk_list.append(chunk)
+                        if chunk_num % 10 == 0:
+                            print(f"   📊 Loaded chunk {chunk_num + 1} ({len(chunk):,} rows)...")
+                    
+                    if chunk_list:
+                        df = pd.concat(chunk_list, ignore_index=True)
+                        print(f"   ✅ Loaded {len(df):,} rows in chunks")
+                        if skipped_rows > 0:
+                            print(f"   ⚠️  Skipped {skipped_rows:,} malformed rows")
+                    else:
+                        raise Exception("No valid rows found in CSV file")
+                        
+                except pd.errors.ParserError as pe:
+                    # If still fails, try with even more lenient settings
+                    print(f"   ⚠️  Parser error: {pe}")
+                    print("   🔧 Retrying with more lenient settings...")
+                    csv_params_use['sep'] = ','  # Explicit separator
+                    csv_params_use['engine'] = 'python'  # Use Python engine (slower but more lenient)
+                    chunk_list = []
+                    for chunk in pd.read_csv(input_file, chunksize=chunk_size, **csv_params_use):
+                        chunk_list.append(chunk)
+                    df = pd.concat(chunk_list, ignore_index=True)
+                    print(f"   ✅ Loaded {len(df):,} rows with Python engine")
             else:
                 # Standard loading for smaller files
-                df = pd.read_csv(input_file, low_memory=False)
+                print("   🔧 Using lenient CSV parsing to handle malformed rows...")
+                try:
+                    df = pd.read_csv(input_file, **csv_params_use)
+                except pd.errors.ParserError:
+                    # Retry with Python engine for more lenient parsing
+                    print("   ⚠️  Retrying with Python engine (more lenient)...")
+                    csv_params_use['engine'] = 'python'
+                    csv_params_use['sep'] = ','
+                    df = pd.read_csv(input_file, **csv_params_use)
             
             total_rows = len(df)
-            print(f"✅ Loaded {total_rows:,} rows")
+            print(f"✅ Loaded {total_rows:,} rows successfully")
+            
+            if total_rows == 0:
+                error_msg = "CSV file appears to be empty or all rows were skipped due to parsing errors."
+                print(f"❌ Error: {error_msg}")
+                log_error(error_msg, error_type="FATAL")
+                return {"success": False, "error": error_msg}
+                
         except MemoryError:
             error_msg = "File too large to load into memory. Please split your CSV file into smaller chunks."
+            print(f"❌ Error: {error_msg}")
+            log_error(error_msg, error_type="FATAL")
+            return {"success": False, "error": error_msg}
+        except pd.errors.EmptyDataError:
+            error_msg = "CSV file is empty or contains no valid data."
             print(f"❌ Error: {error_msg}")
             log_error(error_msg, error_type="FATAL")
             return {"success": False, "error": error_msg}
         except Exception as e:
             error_msg = f"Failed to load CSV: {e}"
             print(f"❌ Error loading CSV: {e}")
+            print(f"   💡 Tip: Check if your CSV has consistent column counts and proper quoting.")
             log_error(error_msg, error_type="FATAL")
             return {"success": False, "error": error_msg}
         
@@ -811,7 +880,12 @@ def check_resume_with_file(df: pd.DataFrame, output_file: str, resume_mode: bool
     
     try:
         print(f"📂 Found existing output file: {output_file}")
-        existing_df = pd.read_csv(output_file)
+        # Use lenient CSV reading for resume mode too
+        try:
+            existing_df = pd.read_csv(output_file, low_memory=False, on_bad_lines='skip')
+        except TypeError:
+            # Older pandas version
+            existing_df = pd.read_csv(output_file, low_memory=False, error_bad_lines=False, warn_bad_lines=True)
         
         # Check if columns exist
         if "Specific Industry" not in existing_df.columns or "Industry Category" not in existing_df.columns:
