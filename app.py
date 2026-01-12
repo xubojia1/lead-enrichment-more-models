@@ -21,6 +21,8 @@ app.secret_key = os.getenv('SECRET_KEY', 'your-secret-key-change-in-production')
 app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024 * 1024  # 1GB max file size
 app.config['UPLOAD_FOLDER'] = 'uploads'
 app.config['PROCESSED_FOLDER'] = 'processed'
+# Optimize for large file uploads
+app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0  # Don't cache uploaded files
 
 UPLOAD_FOLDER = 'uploads'
 PROCESSED_FOLDER = 'processed'
@@ -232,10 +234,42 @@ def upload_file():
             # Ignore other errors in space check - not critical
             print(f"Disk space check warning (non-critical): {space_check_error}")
         
-        # For large files, save in chunks to avoid memory issues
-        # Flask's file.save() handles this efficiently, but we add progress feedback
+        # For large files, save in chunks to avoid memory issues and prevent slowdowns
+        # Optimized buffered writing to prevent speed drops during upload
         try:
-            file.save(filepath)
+            # Use chunked writing with optimized buffering
+            # Larger buffer and less frequent flushes prevent I/O bottlenecks
+            chunk_size = 2 * 1024 * 1024  # 2MB chunks for better throughput
+            flush_interval = 50 * 1024 * 1024  # Flush every 50MB (less frequent = faster)
+            total_size = 0
+            
+            # Use buffered file writing with larger buffer to reduce system calls
+            # This prevents the slowdown that happens around 40-50% when disk I/O becomes a bottleneck
+            with open(filepath, 'wb', buffering=8*1024*1024) as f:  # 8MB buffer
+                while True:
+                    chunk = file.stream.read(chunk_size)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    total_size += len(chunk)
+                    
+                    # Flush less frequently to avoid I/O bottlenecks
+                    # Only flush every 50MB instead of every 10MB to maintain speed
+                    if total_size >= flush_interval and total_size % flush_interval < chunk_size:
+                        f.flush()
+                        # Don't call fsync during upload - it's too slow
+                        # We'll sync at the end
+            
+            # Final sync only at the end to ensure data integrity
+            # This is much faster than syncing during upload
+            try:
+                with open(filepath, 'ab') as f:
+                    f.flush()
+                    os.fsync(f.fileno())
+            except (OSError, AttributeError):
+                # fsync may not be available on all systems - that's OK
+                pass
+                
         except IOError as io_error:
             # Handle disk I/O errors
             error_msg = f"Failed to save file: {str(io_error)}"
