@@ -69,14 +69,15 @@ def load_config():
         except:
             current_config = {}
     else:
-        current_config = {
+            current_config = {
             "openrouter_api_key": os.getenv("OPENROUTER_API_KEY", ""),
             "model": os.getenv("MODEL", "openai/gpt-4o-mini"),
             "request_delay_seconds": float(os.getenv("REQUEST_DELAY_SECONDS", "0.3")),  # Reduced default for speed
             "save_every_n_rows": int(os.getenv("SAVE_EVERY_N_ROWS", "25")),
             "resume_mode": os.getenv("RESUME_MODE", "True").lower() == "true",
             "test_mode": os.getenv("TEST_MODE", "False").lower() == "true",
-            "test_rows": int(os.getenv("TEST_ROWS", "10"))
+            "test_rows": int(os.getenv("TEST_ROWS", "10")),
+            "max_workers": int(os.getenv("MAX_WORKERS", "5"))  # Parallel processing workers
         }
     return current_config
 
@@ -133,7 +134,8 @@ def run_processing(input_file, output_file, config):
             test_mode=config.get("test_mode", False),
             test_rows=config.get("test_rows", 10),
             resume_mode=config.get("resume_mode", True),
-            status_callback=update_status
+            status_callback=update_status,
+            max_workers=config.get("max_workers", 5)  # Parallel processing workers
         )
         
         if result["success"]:
@@ -438,7 +440,8 @@ def save_configuration():
         "save_every_n_rows": int(request.form.get('save_every_n_rows', '25')),
         "resume_mode": request.form.get('resume_mode') == 'on',
         "test_mode": request.form.get('test_mode') == 'on',
-        "test_rows": int(request.form.get('test_rows', '10'))
+        "test_rows": int(request.form.get('test_rows', '10')),
+        "max_workers": int(request.form.get('max_workers', '5'))  # Parallel processing workers
     }
     
     save_config(config)

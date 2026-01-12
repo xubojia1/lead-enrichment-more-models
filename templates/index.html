@@ -431,6 +431,13 @@
                     <small>Delay between API calls (0 = no delay, default: 0.3s for speed)</small>
                 </div>
 
+                <div class="form-group">
+                    <label for="max_workers">Parallel Workers</label>
+                    <input type="number" id="max_workers" name="max_workers" 
+                           value="{{ config.max_workers|default(5) }}" step="1" min="1" max="20">
+                    <small>Number of rows processed simultaneously (5-10 recommended). Higher = faster but uses more API quota.</small>
+                </div>
+
                     <div class="form-group">
                         <label for="save_every_n_rows">Save Every N Rows</label>
                         <input type="number" id="save_every_n_rows" name="save_every_n_rows" 

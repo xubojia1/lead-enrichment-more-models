@@ -11,7 +11,9 @@ import time
 import json
 import os
 from datetime import datetime, timedelta
-from typing import Tuple, Optional
+from typing import Tuple, Optional, Dict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 
 # ==============================
 # CONFIGURATION
@@ -29,6 +31,7 @@ DEBUG_MODE = os.getenv("DEBUG_MODE", "False").lower() == "true"  # Debug mode
 TEST_MODE = os.getenv("TEST_MODE", "False").lower() == "true"  # Test mode
 TEST_ROWS = int(os.getenv("TEST_ROWS", "10"))  # Number of rows to process in test mode
 RESUME_MODE = os.getenv("RESUME_MODE", "True").lower() == "true"  # Resume mode
+MAX_WORKERS = int(os.getenv("MAX_WORKERS", "5"))  # Number of concurrent API requests (5-10 recommended for speed)
 
 # Module-level flag for debug printing
 _debug_printed = False
@@ -161,6 +164,22 @@ Consider all options before making your selection and choose the one that best f
 
 **The output should be just the exact industry from the list above, nothing besides it."""
 
+COMBINED_INDUSTRY_PROMPT = """Analyze the company's overview: {company_description}
+
+Provide both:
+1. Specific Industry: A specific 2-5 word industry classification (use the company's own words/terms when possible)
+2. Industry Category: The single most relevant category from this list:
+
+{industry_categories}
+
+**Output Format (JSON only, no other text):**
+{{
+  "specific_industry": "exact 2-5 word industry",
+  "industry_category": "exact category from the list above"
+}}
+
+Return ONLY valid JSON, nothing else."""
+
 # ==============================
 # API FUNCTIONS
 # ==============================
@@ -276,6 +295,94 @@ def get_industry_category(company_description: str, api_key: str, model: str) ->
     return call_openrouter_api(prompt, api_key, model)
 
 
+def get_combined_industries(company_description: str, api_key: str, model: str) -> Tuple[Optional[str], Optional[str], dict, Optional[float]]:
+    """
+    Get both Specific Industry and Industry Category in a single API call.
+    Returns: (specific_industry, industry_category, usage_dict, cost)
+    """
+    prompt = COMBINED_INDUSTRY_PROMPT.format(
+        company_description=company_description or "",
+        industry_categories=INDUSTRY_CATEGORIES
+    )
+    
+    # Call API with JSON response format
+    url = "https://openrouter.ai/api/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://github.com",
+        "X-Title": "Industry Classification"
+    }
+    
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "user", "content": prompt}
+        ],
+        "temperature": 0.3,
+        "max_tokens": 200,  # Increased for JSON response
+        "response_format": {"type": "json_object"}  # Request JSON format
+    }
+    
+    try:
+        response = requests.post(url, headers=headers, json=payload, timeout=60)
+        response.raise_for_status()
+        
+        data = response.json()
+        content = data["choices"][0]["message"]["content"].strip()
+        
+        # Parse JSON response
+        try:
+            # Try to extract JSON from response (might have markdown code blocks)
+            if "```json" in content:
+                json_start = content.find("```json") + 7
+                json_end = content.find("```", json_start)
+                content = content[json_start:json_end].strip()
+            elif "```" in content:
+                json_start = content.find("```") + 3
+                json_end = content.find("```", json_start)
+                content = content[json_start:json_end].strip()
+            
+            result = json.loads(content)
+            specific_industry = result.get("specific_industry", "").strip()
+            industry_category = result.get("industry_category", "").strip()
+            
+            # Extract usage and cost
+            usage = data.get("usage", {})
+            cost = usage.get("cost", None)
+            
+            if cost is None:
+                # Calculate cost
+                prompt_tokens = usage.get("prompt_tokens", 0)
+                completion_tokens = usage.get("completion_tokens", 0)
+                input_cost_per_1m = 0.15
+                output_cost_per_1m = 0.60
+                cost = (
+                    (prompt_tokens / 1_000_000) * input_cost_per_1m +
+                    (completion_tokens / 1_000_000) * output_cost_per_1m
+                )
+            
+            usage_info = {
+                "prompt_tokens": usage.get("prompt_tokens", 0),
+                "completion_tokens": usage.get("completion_tokens", 0),
+                "total_tokens": usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
+            }
+            
+            return specific_industry, industry_category, usage_info, cost
+            
+        except json.JSONDecodeError as e:
+            print(f"    ⚠️  Failed to parse JSON response: {e}")
+            print(f"    Response content: {content[:200]}")
+            return None, None, {}, None
+            
+    except requests.exceptions.RequestException as e:
+        print(f"    ❌ API Error: {e}")
+        return None, None, {}, None
+    except Exception as e:
+        print(f"    ❌ Unexpected error: {e}")
+        return None, None, {}, None
+
+
 # ==============================
 # MAIN PROCESSING
 # ==============================
@@ -310,7 +417,8 @@ def process_csv_file(
     test_mode=None,
     test_rows=None,
     resume_mode=None,
-    status_callback=None
+    status_callback=None,
+    max_workers=None
 ):
     """
     Process CSV file to add industry classifications.
@@ -336,6 +444,13 @@ def process_csv_file(
     test_mode_val = test_mode if test_mode is not None else TEST_MODE
     test_rows_val = test_rows if test_rows is not None else TEST_ROWS
     resume_mode_val = resume_mode if resume_mode is not None else RESUME_MODE
+    max_workers_val = max_workers if max_workers is not None else MAX_WORKERS
+    
+    # Thread-safe counters
+    processed_rows_lock = threading.Lock()
+    total_cost_lock = threading.Lock()
+    total_prompt_tokens_lock = threading.Lock()
+    total_completion_tokens_lock = threading.Lock()
     
     # Generate output filename if not provided
     if not output_file:
@@ -448,160 +563,155 @@ def process_csv_file(
         
         print()
         print("🚀 Starting processing...")
+        print(f"⚡ Using {max_workers_val} parallel workers for faster processing")
         print("-" * 80)
         
         # Process each row
         start_time = datetime.now()
         last_checkpoint_time = start_time
         
+        # Create function to process a single row (for parallel execution)
+        def process_single_row(args):
+            """Process a single row - designed for parallel execution."""
+            idx, row_num, row_data, company_desc = args
+            
+            # Skip if company_description is empty
+            if not company_desc or company_desc.lower() in ["nan", "none", ""]:
+                return {
+                    "idx": idx,
+                    "row_num": row_num,
+                    "specific_industry": "",
+                    "industry_category": "",
+                    "cost": 0.0,
+                    "tokens": {"prompt": 0, "completion": 0, "total": 0},
+                    "error": False,
+                    "skipped": True
+                }
+            
+            # Use combined API call (2x faster - gets both fields in one call)
+            specific_industry, industry_category, usage_info, cost = get_combined_industries(
+                company_desc, api_key_val, model_val
+            )
+            
+            result = {
+                "idx": idx,
+                "row_num": row_num,
+                "specific_industry": specific_industry or "ERROR",
+                "industry_category": industry_category or "ERROR",
+                "cost": cost or 0.0,
+                "tokens": {
+                    "prompt": usage_info.get("prompt_tokens", 0),
+                    "completion": usage_info.get("completion_tokens", 0),
+                    "total": usage_info.get("total_tokens", 0)
+                },
+                "error": not (specific_industry and industry_category),
+                "skipped": False
+            }
+            
+            # Small delay to respect rate limits
+            if request_delay_val > 0:
+                time.sleep(request_delay_val)
+            
+            return result
+        
+        # Prepare row data for parallel processing
+        row_tasks = []
         for idx in range(start_idx, len(df)):
             row_num = idx + 1
             row = df.iloc[idx]
             company_description = str(row.get("company_description", "")).strip()
+            row_tasks.append((idx, row_num, row, company_description))
+        
+        # Process rows in parallel using ThreadPoolExecutor
+        completed_count = 0
+        with ThreadPoolExecutor(max_workers=max_workers_val) as executor:
+            # Submit all tasks
+            future_to_row = {executor.submit(process_single_row, task): task for task in row_tasks}
             
-            # Skip if company_description is empty
-            if not company_description or company_description.lower() in ["nan", "none", ""]:
-                if row_num % 100 == 0 or row_num <= start_idx + 10:
-                    print(f"⏭️  Row {row_num}/{total_rows}: Skipping (empty company_description)")
-                df.at[idx, "Specific Industry"] = ""
-                df.at[idx, "Industry Category"] = ""
-                continue
-            
-            # Calculate progress and time estimates
-            elapsed = datetime.now() - start_time
-            progress_pct = ((row_num - start_idx) / rows_to_process * 100) if rows_to_process > 0 else 0
-            
-            if row_num > start_idx:
-                avg_time_per_row = elapsed.total_seconds() / (row_num - start_idx)
-                remaining_rows = rows_to_process - (row_num - start_idx)
-                eta_seconds = avg_time_per_row * remaining_rows
-                eta = timedelta(seconds=int(eta_seconds))
-            else:
-                eta = timedelta(0)
-            
-            # Update status callback for UI
-            if status_callback:
-                status_callback(
-                    progress=progress_pct,
-                    current_row=row_num,
-                    total_rows=total_rows,
-                    current_company=row.get('company_name', 'N/A'),
-                    elapsed_time=str(elapsed).split('.')[0],
-                    eta=str(eta).split('.')[0],
-                    processed_rows=processed_rows,
-                    error_rows=len(error_rows),
-                    total_cost=total_cost,
-                    avg_cost_per_row=total_cost / processed_rows if processed_rows > 0 else 0,
-                    total_tokens=total_prompt_tokens + total_completion_tokens,
-                    success_rate=((processed_rows - len(error_rows)) / processed_rows * 100) if processed_rows > 0 else 0
-                )
-            
-            print()
-            print(f"📊 Row {row_num:,}/{total_rows:,} ({progress_pct:.1f}%)")
-            print(f"   Company: {row.get('company_name', 'N/A')}")
-            print(f"   Description length: {len(company_description)} chars")
-            if row_num > start_idx + 1:
-                print(f"   ⏱️  Elapsed: {str(elapsed).split('.')[0]}, ETA: {str(eta).split('.')[0]}")
-            
-            row_cost = 0.0
-            row_prompt_tokens = 0
-            row_completion_tokens = 0
-            
-            # Get Specific Industry
-            print("   🔍 Getting Specific Industry...")
-            try:
-                specific_industry, usage1, cost1 = get_specific_industry(
-                    company_description, api_key_val, model_val
-                )
+            # Process completed tasks as they finish
+            for future in as_completed(future_to_row):
+                task = future_to_row[future]
+                idx, row_num, row_data, _ = task
                 
-                if specific_industry:
-                    df.at[idx, "Specific Industry"] = specific_industry
-                    row_cost += cost1 or 0.0
-                    row_prompt_tokens += usage1.get("prompt_tokens", 0)
-                    row_completion_tokens += usage1.get("completion_tokens", 0)
-                    print(f"   ✅ Specific Industry: {specific_industry}")
-                    print(f"      Tokens: {usage1.get('prompt_tokens', 0)} prompt + {usage1.get('completion_tokens', 0)} completion = {usage1.get('total_tokens', 0)} total")
-                    print(f"      Cost: ${cost1:.6f}")
-                else:
-                    df.at[idx, "Specific Industry"] = "ERROR"
-                    error_rows.append(row_num)
-                    log_error("Failed to get Specific Industry", row_num)
-            except Exception as e:
-                df.at[idx, "Specific Industry"] = "ERROR"
-                error_rows.append(row_num)
-                log_error(f"Exception getting Specific Industry: {str(e)}", row_num)
-            
-            # Reduced delay between API calls for better performance
-            # Only sleep if delay is set (allows for faster processing)
-            if request_delay_val > 0:
-                time.sleep(request_delay_val)
-            
-            # Get Industry Category
-            print("   🔍 Getting Industry Category...")
-            try:
-                industry_category, usage2, cost2 = get_industry_category(
-                    company_description, api_key_val, model_val
-                )
-                
-                if industry_category:
-                    df.at[idx, "Industry Category"] = industry_category
-                    row_cost += cost2 or 0.0
-                    row_prompt_tokens += usage2.get("prompt_tokens", 0)
-                    row_completion_tokens += usage2.get("completion_tokens", 0)
-                    print(f"   ✅ Industry Category: {industry_category}")
-                    print(f"      Tokens: {usage2.get('prompt_tokens', 0)} prompt + {usage2.get('completion_tokens', 0)} completion = {usage2.get('total_tokens', 0)} total")
-                    print(f"      Cost: ${cost2:.6f}")
-                else:
-                    df.at[idx, "Industry Category"] = "ERROR"
-                    if row_num not in error_rows:
-                        error_rows.append(row_num)
-                    log_error("Failed to get Industry Category", row_num)
-            except Exception as e:
-                df.at[idx, "Industry Category"] = "ERROR"
-                if row_num not in error_rows:
-                    error_rows.append(row_num)
-                log_error(f"Exception getting Industry Category: {str(e)}", row_num)
-            
-            # Update totals
-            total_cost += row_cost
-            total_prompt_tokens += row_prompt_tokens
-            total_completion_tokens += row_completion_tokens
-            processed_rows += 1
-            
-            # Calculate averages
-            avg_cost_per_row = total_cost / processed_rows if processed_rows > 0 else 0
-            
-            print(f"   💰 Row Cost: ${row_cost:.6f}")
-            print(f"   📈 Running Totals:")
-            print(f"      Total Cost: ${total_cost:.6f}")
-            print(f"      Average Cost per Row: ${avg_cost_per_row:.6f}")
-            print(f"      Total Tokens: {total_prompt_tokens + total_completion_tokens:,} ({total_prompt_tokens:,} prompt + {total_completion_tokens:,} completion)")
-            
-            # Save checkpoint - optimized for large files
-            if row_num % save_every_n_val == 0:
                 try:
-                    checkpoint_start = datetime.now()
-                    # Use compression for large files to save disk space and I/O time
-                    # pandas handles this efficiently
-                    df.to_csv(output_file, index=False, mode='w')
-                    checkpoint_time = (datetime.now() - checkpoint_start).total_seconds()
-                    last_checkpoint_time = datetime.now()
-                    print(f"   💾 Checkpoint saved at row {row_num} (took {checkpoint_time:.1f}s)")
+                    result = future.result()
                     
-                    # Print summary every checkpoint
-                    if processed_rows > 0:
-                        print(f"   📊 Progress Summary:")
-                        print(f"      Processed: {processed_rows:,} rows")
-                        print(f"      Success rate: {((processed_rows - len(error_rows)) / processed_rows * 100):.1f}%")
-                        print(f"      Total cost so far: ${total_cost:.4f}")
-                        print(f"      Avg cost per row: ${avg_cost_per_row:.6f}")
+                    # Update dataframe (thread-safe - each thread updates different rows)
+                    df.at[result["idx"], "Specific Industry"] = result["specific_industry"]
+                    df.at[result["idx"], "Industry Category"] = result["industry_category"]
+                    
+                    # Update counters (thread-safe)
+                    with processed_rows_lock:
+                        if not result["skipped"]:
+                            processed_rows += 1
+                            if result["error"]:
+                                error_rows.append(result["row_num"])
+                    
+                    with total_cost_lock:
+                        total_cost += result["cost"]
+                    
+                    with total_prompt_tokens_lock:
+                        total_prompt_tokens += result["tokens"]["prompt"]
+                    
+                    with total_completion_tokens_lock:
+                        total_completion_tokens += result["tokens"]["completion"]
+                    
+                    completed_count += 1
+                    
+                    # Calculate progress
+                    elapsed = datetime.now() - start_time
+                    progress_pct = (completed_count / rows_to_process * 100) if rows_to_process > 0 else 0
+                    
+                    if completed_count > 0:
+                        avg_time_per_row = elapsed.total_seconds() / completed_count
+                        remaining_rows = rows_to_process - completed_count
+                        eta_seconds = avg_time_per_row * remaining_rows
+                        eta = timedelta(seconds=int(eta_seconds))
+                    else:
+                        eta = timedelta(0)
+                    
+                    # Update status callback
+                    if status_callback:
+                        status_callback(
+                            progress=progress_pct,
+                            current_row=result["row_num"],
+                            total_rows=total_rows,
+                            current_company=row_data.get('company_name', 'N/A'),
+                            elapsed_time=str(elapsed).split('.')[0],
+                            eta=str(eta).split('.')[0],
+                            processed_rows=processed_rows,
+                            error_rows=len(error_rows),
+                            total_cost=total_cost,
+                            avg_cost_per_row=total_cost / processed_rows if processed_rows > 0 else 0,
+                            total_tokens=total_prompt_tokens + total_completion_tokens,
+                            success_rate=((processed_rows - len(error_rows)) / processed_rows * 100) if processed_rows > 0 else 0
+                        )
+                    
+                    # Print progress (every 10 rows or first few)
+                    if completed_count % 10 == 0 or completed_count <= 5:
+                        print(f"✅ Completed {completed_count:,}/{rows_to_process:,} rows ({progress_pct:.1f}%) - Row {result['row_num']:,}")
+                        if result["error"]:
+                            print(f"   ⚠️  Error processing row {result['row_num']}")
+                    
+                    # Save checkpoint periodically
+                    if completed_count % save_every_n_val == 0:
+                        try:
+                            checkpoint_start = datetime.now()
+                            df.to_csv(output_file, index=False, mode='w')
+                            checkpoint_time = (datetime.now() - checkpoint_start).total_seconds()
+                            last_checkpoint_time = datetime.now()
+                            print(f"   💾 Checkpoint saved at {completed_count:,} rows (took {checkpoint_time:.1f}s)")
+                        except Exception as e:
+                            log_error(f"Could not save checkpoint: {str(e)}", result["row_num"])
+                    
                 except Exception as e:
-                    log_error(f"Could not save checkpoint: {str(e)}", row_num)
-                    print(f"   ⚠️  Warning: Could not save checkpoint: {e}")
-            
-            # Final delay before next row (reduced for speed)
-            if request_delay_val > 0:
-                time.sleep(request_delay_val * 0.5)  # Half delay between rows
+                    # Handle errors in parallel processing
+                    log_error(f"Exception processing row {row_num}: {str(e)}", row_num)
+                    df.at[idx, "Specific Industry"] = "ERROR"
+                    df.at[idx, "Industry Category"] = "ERROR"
+                    with processed_rows_lock:
+                        error_rows.append(row_num)
+                    completed_count += 1
         
         # Final save - optimized for large files
         print()
