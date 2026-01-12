@@ -174,23 +174,34 @@ def upload_file():
     """Handle file upload with support for large files (300MB+)."""
     global processing_thread, processing_status
     
+    # Check if this is an AJAX request
+    is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+    
     try:
         if 'file' not in request.files:
+            if is_ajax:
+                return jsonify({"success": False, "error": "No file selected"}), 400
             flash('No file selected', 'error')
             return redirect(url_for('index'))
         
         file = request.files['file']
         if file.filename == '':
+            if is_ajax:
+                return jsonify({"success": False, "error": "No file selected"}), 400
             flash('No file selected', 'error')
             return redirect(url_for('index'))
         
         if not allowed_file(file.filename):
+            if is_ajax:
+                return jsonify({"success": False, "error": "Invalid file type. Please upload a CSV file."}), 400
             flash('Invalid file type. Please upload a CSV file.', 'error')
             return redirect(url_for('index'))
         
         # Check if processing is running
         thread_alive = processing_thread.is_alive() if processing_thread else False
         if thread_alive:
+            if is_ajax:
+                return jsonify({"success": False, "error": "Cannot upload new file while processing is in progress. Please wait or reset status."}), 400
             flash('Cannot upload new file while processing is in progress. Please wait or reset status.', 'error')
             return redirect(url_for('index'))
         
@@ -232,14 +243,30 @@ def upload_file():
             "success_rate": 0.0
         }
         
-        flash(f'File uploaded successfully: {filename} ({file_size_mb:.2f} MB)', 'success')
+        # Check if this is an AJAX request
+        is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
         
+        if is_ajax:
+            return jsonify({
+                "success": True,
+                "message": f"File uploaded successfully: {filename} ({file_size_mb:.2f} MB)",
+                "filename": filename,
+                "file_size_mb": file_size_mb
+            })
+        
+        flash(f'File uploaded successfully: {filename} ({file_size_mb:.2f} MB)', 'success')
         return redirect(url_for('index'))
         
     except Exception as e:
         error_msg = f'Error uploading file: {str(e)}'
         if '413' in str(e) or 'Request Entity Too Large' in str(e):
             error_msg = 'File too large. Maximum file size is 1GB. Please split your file or use a smaller file.'
+        
+        # Check if AJAX request
+        is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+        if is_ajax:
+            return jsonify({"success": False, "error": error_msg}), 500
+        
         flash(error_msg, 'error')
         return redirect(url_for('index'))
 
@@ -287,9 +314,6 @@ def start_processing():
     
     # Always reset status when starting (regardless of previous state: completed, error, etc.)
     # This ensures we start fresh even if status was "completed" from previous run
-    
-    # Get input file
-    input_file = processing_status.get("input_file")
     
     # Generate new output filename (always create fresh output for new processing)
     base_name = os.path.splitext(os.path.basename(input_file))[0]

@@ -166,6 +166,28 @@ header p {
     border-top: 1px solid rgba(255,255,255,0.3);
 }
 
+/* Upload Progress */
+#upload-progress-container {
+    padding: 15px;
+    background: #f8f9fa;
+    border-radius: 8px;
+    border: 1px solid #e0e0e0;
+}
+
+#upload-progress-text {
+    font-weight: 600;
+    color: #667eea;
+}
+
+#upload-speed-text {
+    font-size: 0.9em;
+    color: #666;
+}
+
+#upload-status-text {
+    color: #555;
+}
+
 /* Forms */
 .form-group {
     margin-bottom: 20px;

@@ -117,7 +117,7 @@
         <!-- File Upload Card -->
         <div class="card">
             <h2>📁 Upload CSV File</h2>
-            <form action="{{ url_for('upload_file') }}" method="post" enctype="multipart/form-data" class="upload-form" id="upload-form">
+            <form class="upload-form" id="upload-form">
                 <div class="form-group">
                     <label for="file">Select CSV File:</label>
                     <input type="file" id="file" name="file" accept=".csv" required>
@@ -126,6 +126,21 @@
                         <strong>Selected file size:</strong> <span id="file-size-text">-</span>
                     </div>
                 </div>
+                
+                <!-- Upload Progress -->
+                <div id="upload-progress-container" style="display: none; margin: 15px 0;">
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 5px;">
+                        <span id="upload-progress-text">Uploading... 0%</span>
+                        <span id="upload-speed-text"></span>
+                    </div>
+                    <div class="progress-bar" style="height: 25px; background: #e0e0e0; border-radius: 12px; overflow: hidden;">
+                        <div id="upload-progress-fill" style="height: 100%; background: linear-gradient(90deg, #667eea 0%, #764ba2 100%); width: 0%; transition: width 0.3s ease; border-radius: 12px;"></div>
+                    </div>
+                    <div style="margin-top: 5px; font-size: 0.9em; color: #666;">
+                        <span id="upload-status-text">Preparing upload...</span>
+                    </div>
+                </div>
+                
                 <button type="submit" class="btn btn-primary" id="upload-btn">Upload File</button>
             </form>
             {% if status.input_file %}
@@ -143,6 +158,10 @@
         </div>
         
         <script>
+            let uploadStartTime = null;
+            let lastLoaded = 0;
+            let lastTime = null;
+            
             // Show file size when file is selected
             document.getElementById('file').addEventListener('change', function(e) {
                 const file = e.target.files[0];
@@ -155,16 +174,156 @@
                     if (file.size > 500 * 1024 * 1024) {
                         document.getElementById('file-size-text').innerHTML = fileSizeMB + ' MB <span style="color: #ffc107;">(Large file - upload may take a while)</span>';
                     }
+                    
+                    // Hide progress when new file selected
+                    document.getElementById('upload-progress-container').style.display = 'none';
                 } else {
                     document.getElementById('file-size-info').style.display = 'none';
                 }
             });
             
-            // Show upload progress
-            document.getElementById('upload-form').addEventListener('submit', function() {
+            // Handle upload with progress tracking
+            document.getElementById('upload-form').addEventListener('submit', function(e) {
+                e.preventDefault();
+                
+                const fileInput = document.getElementById('file');
+                const file = fileInput.files[0];
+                
+                if (!file) {
+                    alert('Please select a file first');
+                    return;
+                }
+                
                 const btn = document.getElementById('upload-btn');
+                const progressContainer = document.getElementById('upload-progress-container');
+                const progressFill = document.getElementById('upload-progress-fill');
+                const progressText = document.getElementById('upload-progress-text');
+                const speedText = document.getElementById('upload-speed-text');
+                const statusText = document.getElementById('upload-status-text');
+                
+                // Reset progress
+                uploadStartTime = Date.now();
+                lastLoaded = 0;
+                lastTime = Date.now();
+                
+                // Show progress bar
+                progressContainer.style.display = 'block';
+                progressFill.style.width = '0%';
+                progressText.textContent = 'Uploading... 0%';
+                speedText.textContent = '';
+                statusText.textContent = 'Starting upload...';
+                
+                // Disable button
                 btn.disabled = true;
                 btn.textContent = 'Uploading...';
+                
+                // Create FormData
+                const formData = new FormData();
+                formData.append('file', file);
+                
+                // Create XMLHttpRequest for progress tracking
+                const xhr = new XMLHttpRequest();
+                
+                // Track upload progress
+                xhr.upload.addEventListener('progress', function(e) {
+                    if (e.lengthComputable) {
+                        const percentComplete = (e.loaded / e.total) * 100;
+                        progressFill.style.width = percentComplete + '%';
+                        progressText.textContent = `Uploading... ${percentComplete.toFixed(1)}%`;
+                        
+                        // Calculate speed
+                        const now = Date.now();
+                        const timeDiff = (now - lastTime) / 1000; // seconds
+                        const loadedDiff = e.loaded - lastLoaded; // bytes
+                        
+                        if (timeDiff > 0.5) { // Update every 0.5 seconds
+                            const speedMBps = (loadedDiff / timeDiff) / (1024 * 1024);
+                            const remainingBytes = e.total - e.loaded;
+                            const remainingSeconds = remainingBytes / (loadedDiff / timeDiff);
+                            
+                            speedText.textContent = `${speedMBps.toFixed(2)} MB/s`;
+                            
+                            if (remainingSeconds > 0 && remainingSeconds < 3600) {
+                                const minutes = Math.floor(remainingSeconds / 60);
+                                const seconds = Math.floor(remainingSeconds % 60);
+                                statusText.textContent = `Estimated time remaining: ${minutes}m ${seconds}s`;
+                            } else {
+                                statusText.textContent = `Uploading... ${(e.loaded / (1024 * 1024)).toFixed(2)} MB / ${(e.total / (1024 * 1024)).toFixed(2)} MB`;
+                            }
+                            
+                            lastLoaded = e.loaded;
+                            lastTime = now;
+                        }
+                    }
+                });
+                
+                // Handle completion
+                xhr.addEventListener('load', function() {
+                    if (xhr.status === 200) {
+                        try {
+                            const response = JSON.parse(xhr.responseText);
+                            if (response.success) {
+                                progressFill.style.width = '100%';
+                                progressFill.style.background = 'linear-gradient(90deg, #28a745 0%, #20c997 100%)';
+                                progressText.textContent = 'Upload complete! 100%';
+                                statusText.textContent = response.message || 'File uploaded successfully';
+                                speedText.textContent = '';
+                                
+                                // Reload page to show success message and update UI
+                                setTimeout(function() {
+                                    window.location.reload();
+                                }, 1000);
+                            } else {
+                                throw new Error(response.error || 'Upload failed');
+                            }
+                        } catch (e) {
+                            // Not JSON or error in response
+                            progressFill.style.width = '100%';
+                            progressFill.style.background = 'linear-gradient(90deg, #28a745 0%, #20c997 100%)';
+                            progressText.textContent = 'Upload complete! 100%';
+                            statusText.textContent = 'File uploaded successfully';
+                            speedText.textContent = '';
+                            setTimeout(function() {
+                                window.location.reload();
+                            }, 1000);
+                        }
+                    } else {
+                        // Error
+                        try {
+                            const response = JSON.parse(xhr.responseText);
+                            progressFill.style.background = '#dc3545';
+                            progressText.textContent = 'Upload failed';
+                            statusText.textContent = 'Error: ' + (response.error || xhr.statusText);
+                        } catch (e) {
+                            progressFill.style.background = '#dc3545';
+                            progressText.textContent = 'Upload failed';
+                            statusText.textContent = 'Error: ' + xhr.statusText;
+                        }
+                        btn.disabled = false;
+                        btn.textContent = 'Upload File';
+                    }
+                });
+                
+                // Handle errors
+                xhr.addEventListener('error', function() {
+                    progressFill.style.background = '#dc3545';
+                    progressText.textContent = 'Upload failed';
+                    statusText.textContent = 'Network error occurred';
+                    btn.disabled = false;
+                    btn.textContent = 'Upload File';
+                });
+                
+                // Handle abort
+                xhr.addEventListener('abort', function() {
+                    progressText.textContent = 'Upload cancelled';
+                    btn.disabled = false;
+                    btn.textContent = 'Upload File';
+                });
+                
+                // Send request with AJAX header
+                xhr.open('POST', '{{ url_for("upload_file") }}');
+                xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+                xhr.send(formData);
             });
         </script>
 
