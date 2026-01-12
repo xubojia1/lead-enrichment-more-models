@@ -537,11 +537,15 @@ def status():
     # Check if processing thread is still alive
     thread_alive = processing_thread.is_alive() if processing_thread else False
     
-    if processing_status["status"] == "processing":
+    if processing_status["status"] == "processing" or processing_status["status"] == "stopping":
         if not thread_alive:
-            # Thread died but status still says processing - reset to error
-            processing_status["status"] = "error"
-            processing_status["message"] = "Processing thread stopped unexpectedly. The app may have crashed or restarted."
+            # Thread died - check if it was stopped or crashed
+            if processing_status["status"] == "stopping":
+                processing_status["status"] = "stopped"
+                processing_status["message"] = "Processing stopped successfully."
+            else:
+                processing_status["status"] = "error"
+                processing_status["message"] = "Processing thread stopped unexpectedly. The app may have crashed or restarted."
             thread_alive = False
     
     # Ensure output_file is included in status
