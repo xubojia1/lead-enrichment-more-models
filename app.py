@@ -459,7 +459,8 @@ def start_processing():
         return redirect(url_for('index'))
     
     # Check if file is uploaded
-    if not processing_status.get("input_file") or not os.path.exists(processing_status["input_file"]):
+    input_file = processing_status.get("input_file")
+    if not input_file or not os.path.exists(input_file):
         flash('Please upload a CSV file first', 'error')
         return redirect(url_for('index'))
     
