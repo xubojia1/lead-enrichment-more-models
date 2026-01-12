@@ -8,6 +8,7 @@ Processes CSV files using OpenRouter API to add industry classifications.
 import os
 import json
 import threading
+import shutil
 from datetime import datetime
 from flask import Flask, jsonify, request, render_template, send_file, redirect, url_for, flash
 from werkzeug.utils import secure_filename
@@ -209,17 +210,27 @@ def upload_file():
         filepath = os.path.join(UPLOAD_FOLDER, filename)
         
         # Check available disk space before saving (rough estimate)
+        # This is optional - if it fails, we'll still try to save and catch errors
         try:
-            import shutil
             free_space = shutil.disk_usage(UPLOAD_FOLDER).free
             # Get content length if available
             content_length = request.content_length
             if content_length and content_length > free_space:
+                if is_ajax:
+                    return jsonify({
+                        "success": False,
+                        "error": f"Insufficient disk space. Available: {free_space / (1024**3):.2f} GB, Required: {content_length / (1024**3):.2f} GB"
+                    }), 507  # 507 Insufficient Storage
                 raise Exception(f"Insufficient disk space. Available: {free_space / (1024**3):.2f} GB, Required: {content_length / (1024**3):.2f} GB")
-        except Exception as space_check_error:
+        except (OSError, AttributeError, Exception) as space_check_error:
+            # If disk space check fails (e.g., on some systems), just log and continue
+            # We'll catch actual save errors later
             if 'Insufficient disk space' in str(space_check_error):
+                if is_ajax:
+                    return jsonify({"success": False, "error": str(space_check_error)}), 507
                 raise space_check_error
-            # Ignore other errors in space check
+            # Ignore other errors in space check - not critical
+            print(f"Disk space check warning (non-critical): {space_check_error}")
         
         # For large files, save in chunks to avoid memory issues
         # Flask's file.save() handles this efficiently, but we add progress feedback
@@ -235,26 +246,41 @@ def upload_file():
             raise Exception(error_msg) from io_error
         except Exception as save_error:
             # Clean up partial file if it exists
-            if os.path.exists(filepath):
+            if 'filepath' in locals() and os.path.exists(filepath):
                 try:
                     os.remove(filepath)
                 except:
                     pass
-            raise Exception(f"Failed to save file: {str(save_error)}") from save_error
+            error_msg = f"Failed to save file: {str(save_error)}"
+            if is_ajax:
+                return jsonify({"success": False, "error": error_msg}), 500
+            raise Exception(error_msg) from save_error
         
         # Verify file was saved correctly
         if not os.path.exists(filepath):
-            raise Exception("File was not saved. Please try again.")
+            error_msg = "File was not saved. Please try again."
+            if is_ajax:
+                return jsonify({"success": False, "error": error_msg}), 500
+            raise Exception(error_msg)
         
         # Check file size
         try:
             file_size = os.path.getsize(filepath)
             if file_size == 0:
-                os.remove(filepath)
-                raise Exception("Uploaded file is empty. Please check your file and try again.")
+                try:
+                    os.remove(filepath)
+                except:
+                    pass
+                error_msg = "Uploaded file is empty. Please check your file and try again."
+                if is_ajax:
+                    return jsonify({"success": False, "error": error_msg}), 400
+                raise Exception(error_msg)
             file_size_mb = file_size / (1024 * 1024)
         except OSError as size_error:
-            raise Exception(f"Failed to verify file size: {str(size_error)}") from size_error
+            error_msg = f"Failed to verify file size: {str(size_error)}"
+            if is_ajax:
+                return jsonify({"success": False, "error": error_msg}), 500
+            raise Exception(error_msg) from size_error
         
         # Generate output filename
         base_name = os.path.splitext(filename)[0]
@@ -305,10 +331,13 @@ def upload_file():
                 file_size_check = os.path.getsize(filepath)
                 # If file is suspiciously small or upload was interrupted, remove it
                 if file_size_check == 0 or (hasattr(request, 'content_length') and request.content_length and file_size_check < request.content_length * 0.9):
-                    os.remove(filepath)
-                    print(f"Removed incomplete file: {filepath}")
-        except:
-            pass
+                    try:
+                        os.remove(filepath)
+                        print(f"Removed incomplete file: {filepath}")
+                    except:
+                        pass
+        except Exception as cleanup_error:
+            print(f"Error during cleanup: {cleanup_error}")
         
         # Log the full error for debugging
         print(f"Upload error: {error_msg}")
@@ -328,7 +357,10 @@ def upload_file():
         elif not error_msg or error_msg == 'Error uploading file: ':
             error_msg = f'Upload failed: {str(e)}. Please try again or contact support if the problem persists.'
         
+        # Always return JSON for AJAX requests, even if error_msg is empty
         if is_ajax:
+            if not error_msg or len(error_msg.strip()) == 0:
+                error_msg = 'An unexpected error occurred during upload. Please try again.'
             return jsonify({"success": False, "error": error_msg}), 500
         
         flash(error_msg, 'error')
@@ -548,6 +580,31 @@ def request_entity_too_large(error):
     
     flash(error_msg, 'error')
     return redirect(url_for('index'))
+
+
+@app.errorhandler(500)
+def internal_server_error(error):
+    """Handle internal server errors - ensure JSON response for AJAX."""
+    import traceback
+    
+    # Check if this is an AJAX request
+    is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+    
+    # Log the error
+    error_details = traceback.format_exc()
+    print(f"Internal Server Error: {error}")
+    print(f"Error details: {error_details}")
+    
+    if is_ajax:
+        # Return JSON for AJAX requests
+        return jsonify({
+            "success": False,
+            "error": "Internal server error occurred. Please try again or contact support if the problem persists."
+        }), 500
+    
+    # For regular requests, use Flask's default error handling
+    flash('An internal server error occurred. Please try again.', 'error')
+    return redirect(url_for('index')), 500
 
 
 if __name__ == '__main__':
