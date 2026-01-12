@@ -102,7 +102,7 @@ def run_processing(input_file, output_file, config):
     global processing_status
     
     try:
-        # Ensure we have the file paths
+        # Ensure status is set to processing (in case it wasn't set properly)
         processing_status["status"] = "processing"
         processing_status["message"] = f"Processing {os.path.basename(input_file)}..."
         processing_status["start_time"] = datetime.now().isoformat()
@@ -112,6 +112,12 @@ def run_processing(input_file, output_file, config):
         processing_status["current_company"] = ""
         processing_status["elapsed_time"] = ""
         processing_status["eta"] = ""
+        processing_status["progress"] = 0
+        processing_status["total_rows"] = 0
+        processing_status["processed_rows"] = 0
+        processing_status["error_rows"] = 0
+        processing_status["total_cost"] = 0.0
+        processing_status["end_time"] = None
         
         # Call the processing function with configuration and status callback
         result = process_csv_file(
@@ -268,11 +274,6 @@ def start_processing():
         flash('Processing already in progress. Please wait for it to complete.', 'error')
         return redirect(url_for('index'))
     
-    # If status says processing but thread is dead, reset status
-    if processing_status["status"] == "processing" and not thread_alive:
-        processing_status["status"] = "error"
-        processing_status["message"] = "Previous processing stopped unexpectedly"
-    
     # Check if file is uploaded
     if not processing_status.get("input_file") or not os.path.exists(processing_status["input_file"]):
         flash('Please upload a CSV file first', 'error')
@@ -284,19 +285,21 @@ def start_processing():
         flash('Please configure OpenRouter API key first', 'error')
         return redirect(url_for('index'))
     
+    # Always reset status when starting (regardless of previous state: completed, error, etc.)
+    # This ensures we start fresh even if status was "completed" from previous run
+    
     # Get input file
     input_file = processing_status.get("input_file")
-    if not input_file or not os.path.exists(input_file):
-        flash('Please upload a CSV file first', 'error')
-        return redirect(url_for('index'))
     
     # Generate new output filename (always create fresh output for new processing)
     base_name = os.path.splitext(os.path.basename(input_file))[0]
     output_filename = f"{base_name}_with_industries.csv"
     output_file = os.path.join(PROCESSED_FOLDER, output_filename)
     
-    # Reset status completely for new processing
-    processing_status = {
+    # IMPORTANT: Completely reset status dictionary for new processing
+    # This clears any "completed" or other status from previous runs
+    processing_status.clear()
+    processing_status.update({
         "status": "processing",
         "message": "Starting processing...",
         "progress": 0,
@@ -315,7 +318,7 @@ def start_processing():
         "avg_cost_per_row": 0.0,
         "total_tokens": 0,
         "success_rate": 0.0
-    }
+    })
     
     # Start processing in background thread
     processing_thread = threading.Thread(

@@ -390,10 +390,18 @@
                                 startBtn.disabled = false;
                                 if (data.status === 'completed') {
                                     startBtn.textContent = '▶️ Process Again';
+                                } else if (data.status === 'idle') {
+                                    startBtn.textContent = '▶️ Start Processing';
                                 } else {
                                     startBtn.textContent = '▶️ Start Processing';
                                 }
                             }
+                        }
+                        
+                        // Force status update if it's stuck
+                        if (data.status === 'completed' && data.thread_alive === false) {
+                            // Status is completed but thread is dead - this is fine, allow new processing
+                            console.log('Previous processing completed. Ready for new processing.');
                         }
                         
                         // Check if thread died unexpectedly
