@@ -233,17 +233,22 @@
         <div class="card">
             <h2>🚀 Actions</h2>
             <form action="{{ url_for('start_processing') }}" method="post" class="action-form" style="display: inline-block; margin-right: 10px;">
-                <button type="submit" class="btn btn-success" 
+                <button type="submit" class="btn btn-success" id="start-btn"
                         {% if status.status == "processing" %}disabled{% endif %}>
                     ▶️ Start Processing
                 </button>
             </form>
-            {% if status.status == "error" or (status.status == "processing" and not status.thread_alive) %}
+            {% if status.status == "error" or (status.status == "processing" and not status.get('thread_alive', True)) %}
             <form action="{{ url_for('reset_status') }}" method="post" class="action-form" style="display: inline-block;">
                 <button type="submit" class="btn btn-primary">
                     🔄 Reset Status
                 </button>
             </form>
+            {% endif %}
+            {% if status.status == "completed" %}
+            <div style="margin-top: 15px; padding: 10px; background: rgba(40, 167, 69, 0.2); border-radius: 8px; border-left: 4px solid #28a745;">
+                <strong>✅ Processing Complete!</strong> You can now upload a new file or process the same file again.
+            </div>
             {% endif %}
             <div class="info-box">
                 <strong>Before starting:</strong>
@@ -367,17 +372,40 @@
                             }
                         }
                         
+                        // Update Start button state
+                        const startBtn = document.getElementById('start-btn');
+                        if (startBtn) {
+                            if (data.status === 'processing' && (data.thread_alive === true || data.thread_alive === undefined)) {
+                                // Processing is active
+                                startBtn.disabled = true;
+                                startBtn.textContent = '⏸️ Processing...';
+                            } else {
+                                // Not processing - enable button
+                                startBtn.disabled = false;
+                                startBtn.textContent = '▶️ Start Processing';
+                            }
+                        }
+                        
                         // Check if thread died unexpectedly
                         if (data.status === 'processing' && data.thread_alive === false) {
                             console.warn('Processing thread stopped unexpectedly');
                             // Status will be updated to error on next poll
+                            if (startBtn) {
+                                startBtn.disabled = false;
+                                startBtn.textContent = '▶️ Start Processing';
+                            }
                         }
                         
-                        // Stop polling if completed or error
+                        // Stop polling if completed or error (but keep button enabled)
                         if (data.status === 'completed' || data.status === 'error') {
                             if (statusCheckInterval) {
                                 clearInterval(statusCheckInterval);
                                 statusCheckInterval = null;
+                            }
+                            // Always enable start button when completed or error
+                            if (startBtn) {
+                                startBtn.disabled = false;
+                                startBtn.textContent = '▶️ Start Processing';
                             }
                         }
                     })

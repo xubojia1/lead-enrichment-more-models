@@ -102,11 +102,16 @@ def run_processing(input_file, output_file, config):
     global processing_status
     
     try:
+        # Ensure we have the file paths
         processing_status["status"] = "processing"
-        processing_status["message"] = f"Processing {input_file}..."
+        processing_status["message"] = f"Processing {os.path.basename(input_file)}..."
         processing_status["start_time"] = datetime.now().isoformat()
         processing_status["input_file"] = input_file
         processing_status["output_file"] = output_file
+        processing_status["current_row"] = 0
+        processing_status["current_company"] = ""
+        processing_status["elapsed_time"] = ""
+        processing_status["eta"] = ""
         
         # Call the processing function with configuration and status callback
         result = process_csv_file(
@@ -230,13 +235,17 @@ def start_processing():
     """Start processing."""
     global processing_thread, processing_status
     
-    if processing_status["status"] == "processing":
-        flash('Processing already in progress', 'error')
+    # Check if processing is actually running (only block if thread is alive)
+    thread_alive = processing_thread.is_alive() if processing_thread else False
+    
+    if thread_alive:
+        flash('Processing already in progress. Please wait for it to complete.', 'error')
         return redirect(url_for('index'))
     
-    if processing_thread and processing_thread.is_alive():
-        flash('Processing thread already running', 'error')
-        return redirect(url_for('index'))
+    # If status says processing but thread is dead, reset status
+    if processing_status["status"] == "processing" and not thread_alive:
+        processing_status["status"] = "error"
+        processing_status["message"] = "Previous processing stopped unexpectedly"
     
     # Check if file is uploaded
     if not processing_status.get("input_file") or not os.path.exists(processing_status["input_file"]):
@@ -249,21 +258,39 @@ def start_processing():
         flash('Please configure OpenRouter API key first', 'error')
         return redirect(url_for('index'))
     
-    # Reset status
-    processing_status["status"] = "processing"
-    processing_status["message"] = "Starting processing..."
-    processing_status["progress"] = 0
-    processing_status["total_rows"] = 0
-    processing_status["processed_rows"] = 0
-    processing_status["error_rows"] = 0
-    processing_status["total_cost"] = 0.0
-    processing_status["start_time"] = datetime.now().isoformat()
-    processing_status["end_time"] = None
+    # Reset status completely for new processing
+    processing_status = {
+        "status": "processing",
+        "message": "Starting processing...",
+        "progress": 0,
+        "total_rows": 0,
+        "processed_rows": 0,
+        "error_rows": 0,
+        "total_cost": 0.0,
+        "start_time": datetime.now().isoformat(),
+        "end_time": None,
+        "input_file": processing_status.get("input_file"),  # Keep current file
+        "output_file": None,  # Will be set by run_processing
+        "current_row": 0,
+        "current_company": "",
+        "elapsed_time": "",
+        "eta": "",
+        "avg_cost_per_row": 0.0,
+        "total_tokens": 0,
+        "success_rate": 0.0
+    }
+    
+    # Generate new output filename
+    input_file = processing_status["input_file"]
+    base_name = os.path.splitext(os.path.basename(input_file))[0]
+    output_filename = f"{base_name}_with_industries.csv"
+    output_file = os.path.join(PROCESSED_FOLDER, output_filename)
+    processing_status["output_file"] = output_file
     
     # Start processing in background thread
     processing_thread = threading.Thread(
         target=run_processing,
-        args=(processing_status["input_file"], processing_status["output_file"], config),
+        args=(processing_status["input_file"], output_file, config),
         daemon=True
     )
     processing_thread.start()
@@ -278,11 +305,14 @@ def status():
     global processing_thread
     
     # Check if processing thread is still alive
+    thread_alive = processing_thread.is_alive() if processing_thread else False
+    
     if processing_status["status"] == "processing":
-        if processing_thread is None or not processing_thread.is_alive():
+        if not thread_alive:
             # Thread died but status still says processing - reset to error
             processing_status["status"] = "error"
             processing_status["message"] = "Processing thread stopped unexpectedly. The app may have crashed or restarted."
+            thread_alive = False
     
     # Ensure output_file is included in status
     status_response = processing_status.copy()
@@ -293,7 +323,7 @@ def status():
         status_response["file_exists"] = False
     
     # Add thread status
-    status_response["thread_alive"] = processing_thread.is_alive() if processing_thread else False
+    status_response["thread_alive"] = thread_alive
     
     return jsonify(status_response)
 
