@@ -131,6 +131,9 @@ def run_processing(input_file, output_file, config):
             processing_status["error_rows"] = result.get("error_rows", 0)
             processing_status["total_cost"] = result.get("total_cost", 0.0)
             processing_status["end_time"] = datetime.now().isoformat()
+            # Ensure output_file is set for download
+            if not processing_status.get("output_file"):
+                processing_status["output_file"] = output_file
             if processing_status["processed_rows"] > 0:
                 processing_status["success_rate"] = ((processing_status["processed_rows"] - processing_status["error_rows"]) / processing_status["processed_rows"] * 100)
         else:
@@ -266,18 +269,37 @@ def start_processing():
 @app.route('/status')
 def status():
     """Get processing status (JSON API)."""
-    return jsonify(processing_status)
+    # Ensure output_file is included in status
+    status_response = processing_status.copy()
+    # Check if output file exists
+    if status_response.get("output_file") and os.path.exists(status_response["output_file"]):
+        status_response["file_exists"] = True
+    else:
+        status_response["file_exists"] = False
+    return jsonify(status_response)
 
 
 @app.route('/download/<filename>')
 def download_file(filename):
     """Download processed file."""
     try:
+        # Decode filename in case it's URL encoded
+        from urllib.parse import unquote
+        filename = unquote(filename)
         filepath = os.path.join(PROCESSED_FOLDER, secure_filename(filename))
+        
         if os.path.exists(filepath):
-            return send_file(filepath, as_attachment=True)
+            return send_file(filepath, as_attachment=True, download_name=filename)
         else:
-            flash('File not found', 'error')
+            # Try to list available files for debugging
+            available_files = []
+            if os.path.exists(PROCESSED_FOLDER):
+                available_files = [f for f in os.listdir(PROCESSED_FOLDER) if f.endswith('.csv')]
+            
+            error_msg = f'File not found: {filename}'
+            if available_files:
+                error_msg += f'. Available files: {", ".join(available_files)}'
+            flash(error_msg, 'error')
             return redirect(url_for('index'))
     except Exception as e:
         flash(f'Error downloading file: {str(e)}', 'error')

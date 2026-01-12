@@ -27,6 +27,10 @@
         <!-- Status Card -->
         <div class="card status-card">
             <h2>📊 Processing Status</h2>
+            <div id="manual-download" style="display: none; margin-top: 15px; padding: 10px; background: rgba(255,255,255,0.1); border-radius: 8px;">
+                <strong>Manual Download:</strong> If the download button doesn't appear, you can access your file directly:<br>
+                <a href="#" id="manual-download-link" style="color: #fff; text-decoration: underline;">Click here to download</a>
+            </div>
             <div class="status-info" id="status-info">
                 <div class="status-item">
                     <span class="label">Status:</span>
@@ -76,12 +80,31 @@
                     <span class="value" id="total-tokens">0</span>
                 </div>
             </div>
-            {% if status.status == "completed" and status.output_file %}
-            <div class="download-section">
-                <a href="{{ url_for('download_file', filename=status.output_file.split('/')[-1]) }}" class="btn btn-download">
+            <div class="download-section" id="download-section" style="display: none;">
+                <a href="#" id="download-link" class="btn btn-download">
                     📥 Download Processed File
                 </a>
+                <div style="margin-top: 10px; font-size: 0.9em; opacity: 0.8;">
+                    <small id="download-filename"></small>
+                </div>
             </div>
+            {% if status.status == "completed" and status.output_file %}
+            <script>
+                // Show download button on page load if already completed
+                document.addEventListener('DOMContentLoaded', function() {
+                    const downloadSection = document.getElementById('download-section');
+                    const downloadLink = document.getElementById('download-link');
+                    const downloadFilename = document.getElementById('download-filename');
+                    const filename = '{{ status.output_file.split("/")[-1] if status.output_file else "" }}';
+                    if (filename && downloadSection && downloadLink) {
+                        downloadLink.href = '/download/' + encodeURIComponent(filename);
+                        if (downloadFilename) {
+                            downloadFilename.textContent = 'File: ' + filename;
+                        }
+                        downloadSection.style.display = 'block';
+                    }
+                });
+            </script>
             {% endif %}
         </div>
 
@@ -294,11 +317,40 @@
                         
                         // Update download button if completed
                         if (data.status === 'completed' && data.output_file) {
-                            const downloadSection = document.querySelector('.download-section');
-                            if (downloadSection) {
-                                const filename = data.output_file.split('/').pop();
-                                downloadSection.innerHTML = '<a href="/download/' + filename + '" class="btn btn-download">📥 Download Processed File</a>';
+                            const downloadSection = document.getElementById('download-section');
+                            const downloadLink = document.getElementById('download-link');
+                            const downloadFilename = document.getElementById('download-filename');
+                            const manualDownload = document.getElementById('manual-download');
+                            const manualDownloadLink = document.getElementById('manual-download-link');
+                            
+                            const filename = data.output_file.split('/').pop();
+                            const downloadUrl = '/download/' + encodeURIComponent(filename);
+                            
+                            // Update main download button
+                            if (downloadSection && downloadLink) {
+                                downloadLink.href = downloadUrl;
+                                if (downloadFilename) {
+                                    downloadFilename.textContent = 'File: ' + filename;
+                                }
                                 downloadSection.style.display = 'block';
+                            }
+                            
+                            // Update manual download link as backup
+                            if (manualDownload && manualDownloadLink) {
+                                manualDownloadLink.href = downloadUrl;
+                                manualDownload.style.display = 'block';
+                            }
+                            
+                            console.log('Download available:', filename, 'URL:', downloadUrl);
+                        } else if (data.status !== 'completed') {
+                            // Hide download button if not completed
+                            const downloadSection = document.getElementById('download-section');
+                            const manualDownload = document.getElementById('manual-download');
+                            if (downloadSection) {
+                                downloadSection.style.display = 'none';
+                            }
+                            if (manualDownload) {
+                                manualDownload.style.display = 'none';
                             }
                         }
                         
