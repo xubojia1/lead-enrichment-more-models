@@ -208,13 +208,53 @@ def upload_file():
         filename = secure_filename(file.filename)
         filepath = os.path.join(UPLOAD_FOLDER, filename)
         
+        # Check available disk space before saving (rough estimate)
+        try:
+            import shutil
+            free_space = shutil.disk_usage(UPLOAD_FOLDER).free
+            # Get content length if available
+            content_length = request.content_length
+            if content_length and content_length > free_space:
+                raise Exception(f"Insufficient disk space. Available: {free_space / (1024**3):.2f} GB, Required: {content_length / (1024**3):.2f} GB")
+        except Exception as space_check_error:
+            if 'Insufficient disk space' in str(space_check_error):
+                raise space_check_error
+            # Ignore other errors in space check
+        
         # For large files, save in chunks to avoid memory issues
         # Flask's file.save() handles this efficiently, but we add progress feedback
-        file.save(filepath)
+        try:
+            file.save(filepath)
+        except IOError as io_error:
+            # Handle disk I/O errors
+            error_msg = f"Failed to save file: {str(io_error)}"
+            if 'No space left' in str(io_error) or 'disk full' in str(io_error).lower():
+                error_msg = "Disk is full. Please free up space and try again."
+            elif 'Permission denied' in str(io_error):
+                error_msg = "Permission denied. Check folder permissions."
+            raise Exception(error_msg) from io_error
+        except Exception as save_error:
+            # Clean up partial file if it exists
+            if os.path.exists(filepath):
+                try:
+                    os.remove(filepath)
+                except:
+                    pass
+            raise Exception(f"Failed to save file: {str(save_error)}") from save_error
+        
+        # Verify file was saved correctly
+        if not os.path.exists(filepath):
+            raise Exception("File was not saved. Please try again.")
         
         # Check file size
-        file_size = os.path.getsize(filepath)
-        file_size_mb = file_size / (1024 * 1024)
+        try:
+            file_size = os.path.getsize(filepath)
+            if file_size == 0:
+                os.remove(filepath)
+                raise Exception("Uploaded file is empty. Please check your file and try again.")
+            file_size_mb = file_size / (1024 * 1024)
+        except OSError as size_error:
+            raise Exception(f"Failed to verify file size: {str(size_error)}") from size_error
         
         # Generate output filename
         base_name = os.path.splitext(filename)[0]
@@ -256,15 +296,37 @@ def upload_file():
         
     except Exception as e:
         import traceback
-        error_msg = f'Error uploading file: {str(e)}'
+        error_msg = str(e)
         error_details = traceback.format_exc()
+        
+        # Clean up partial file if upload failed
+        try:
+            if 'filepath' in locals() and os.path.exists(filepath):
+                file_size_check = os.path.getsize(filepath)
+                # If file is suspiciously small or upload was interrupted, remove it
+                if file_size_check == 0 or (hasattr(request, 'content_length') and request.content_length and file_size_check < request.content_length * 0.9):
+                    os.remove(filepath)
+                    print(f"Removed incomplete file: {filepath}")
+        except:
+            pass
         
         # Log the full error for debugging
         print(f"Upload error: {error_msg}")
         print(f"Error details: {error_details}")
         
+        # Provide user-friendly error messages
         if '413' in str(e) or 'Request Entity Too Large' in str(e):
             error_msg = 'File too large. Maximum file size is 1GB. Please split your file or use a smaller file.'
+        elif 'Insufficient disk space' in str(e) or 'No space left' in str(e) or 'disk full' in str(e).lower():
+            error_msg = 'Disk is full. Please free up space on the server and try again.'
+        elif 'Permission denied' in str(e):
+            error_msg = 'Permission denied. Please check server folder permissions.'
+        elif 'empty' in str(e).lower():
+            error_msg = 'Uploaded file is empty. Please check your file and try again.'
+        elif 'connection' in str(e).lower() or 'timeout' in str(e).lower():
+            error_msg = 'Connection error during upload. Please check your internet connection and try again.'
+        elif not error_msg or error_msg == 'Error uploading file: ':
+            error_msg = f'Upload failed: {str(e)}. Please try again or contact support if the problem persists.'
         
         if is_ajax:
             return jsonify({"success": False, "error": error_msg}), 500

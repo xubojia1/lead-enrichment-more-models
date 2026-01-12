@@ -290,31 +290,93 @@
                     } else {
                         // Error - show detailed error message
                         let errorMessage = 'Upload failed';
+                        let errorDetails = '';
+                        
                         try {
-                            const response = JSON.parse(xhr.responseText);
-                            errorMessage = response.error || xhr.statusText || 'Unknown error';
+                            // Try to parse JSON response
+                            if (xhr.responseText) {
+                                const response = JSON.parse(xhr.responseText);
+                                errorMessage = response.error || xhr.statusText || 'Unknown error';
+                                errorDetails = JSON.stringify(response, null, 2);
+                            } else {
+                                errorMessage = xhr.statusText || 'Unknown error';
+                            }
                         } catch (e) {
+                            // Not JSON - try to extract error from HTML or plain text
                             errorMessage = xhr.statusText || 'Unknown error';
                             if (xhr.responseText) {
-                                console.error('Server response:', xhr.responseText);
+                                // Try to extract error message from HTML response
+                                const parser = new DOMParser();
+                                const doc = parser.parseFromString(xhr.responseText, 'text/html');
+                                const errorElement = doc.querySelector('.error, .alert-danger, [class*="error"]');
+                                if (errorElement) {
+                                    errorMessage = errorElement.textContent.trim() || errorMessage;
+                                } else if (xhr.responseText.length < 500) {
+                                    // If response is short, show it
+                                    errorMessage = xhr.responseText.substring(0, 200) || errorMessage;
+                                }
+                                errorDetails = xhr.responseText.substring(0, 1000);
                             }
+                        }
+                        
+                        // Provide more specific error messages based on status code
+                        if (xhr.status === 0) {
+                            errorMessage = 'Network error: Connection was interrupted. Please check your internet connection and try again.';
+                        } else if (xhr.status === 413) {
+                            errorMessage = 'File too large. Maximum file size is 1GB. Please split your file or use a smaller file.';
+                        } else if (xhr.status === 500) {
+                            if (errorMessage === 'Unknown error' || errorMessage === 'Upload failed') {
+                                errorMessage = 'Server error occurred. The upload may have been interrupted. Please try again.';
+                            }
+                        } else if (xhr.status === 503) {
+                            errorMessage = 'Service temporarily unavailable. Please try again in a few moments.';
                         }
                         
                         progressFill.style.background = '#dc3545';
                         progressText.textContent = 'Upload failed';
                         statusText.textContent = 'Error: ' + errorMessage;
-                        console.error('Upload failed:', xhr.status, xhr.statusText, xhr.responseText);
+                        
+                        // Log detailed error for debugging
+                        console.error('Upload failed:', {
+                            status: xhr.status,
+                            statusText: xhr.statusText,
+                            response: xhr.responseText,
+                            errorMessage: errorMessage,
+                            errorDetails: errorDetails
+                        });
+                        
                         btn.disabled = false;
                         btn.textContent = 'Upload File';
                     }
                 });
                 
-                // Handle errors
+                // Handle errors (network errors, connection drops, etc.)
                 xhr.addEventListener('error', function() {
                     progressFill.style.background = '#dc3545';
                     progressText.textContent = 'Upload failed';
-                    statusText.textContent = 'Network error occurred. Please check your connection and try again.';
-                    console.error('Upload error:', xhr.status, xhr.statusText, xhr.responseText);
+                    
+                    let errorMsg = 'Network error occurred. ';
+                    if (xhr.status === 0) {
+                        errorMsg += 'Connection was interrupted mid-upload. ';
+                    }
+                    errorMsg += 'Please check your internet connection and try again.';
+                    
+                    statusText.textContent = errorMsg;
+                    console.error('Upload network error:', {
+                        status: xhr.status,
+                        statusText: xhr.statusText,
+                        readyState: xhr.readyState,
+                        response: xhr.responseText
+                    });
+                    btn.disabled = false;
+                    btn.textContent = 'Upload File';
+                });
+                
+                // Handle abort (user cancelled or connection aborted)
+                xhr.addEventListener('abort', function() {
+                    progressFill.style.background = '#ffc107';
+                    progressText.textContent = 'Upload cancelled';
+                    statusText.textContent = 'Upload was cancelled. You can try again.';
                     btn.disabled = false;
                     btn.textContent = 'Upload File';
                 });
@@ -331,12 +393,6 @@
                 // Set timeout for very large files (30 minutes)
                 xhr.timeout = 30 * 60 * 1000;
                 
-                // Handle abort
-                xhr.addEventListener('abort', function() {
-                    progressText.textContent = 'Upload cancelled';
-                    btn.disabled = false;
-                    btn.textContent = 'Upload File';
-                });
                 
                 // Send request with AJAX header
                 xhr.open('POST', '{{ url_for("upload_file") }}');
