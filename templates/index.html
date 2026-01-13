@@ -589,6 +589,31 @@
                             document.getElementById('stats-info').style.display = 'none';
                         }
                         
+                        // Show total time when completed
+                        if (data.status === 'completed' && (data.duration_str || data.total_time_seconds)) {
+                            document.getElementById('time-info-final').style.display = 'flex';
+                            if (data.duration_str) {
+                                document.getElementById('total-time-display').textContent = data.duration_str;
+                            } else if (data.total_time_seconds) {
+                                // Calculate duration from seconds if duration_str not available
+                                const totalSeconds = data.total_time_seconds;
+                                const hours = Math.floor(totalSeconds / 3600);
+                                const minutes = Math.floor((totalSeconds % 3600) / 60);
+                                const seconds = Math.floor(totalSeconds % 60);
+                                let durationStr = '';
+                                if (hours > 0) {
+                                    durationStr = `${hours}h ${minutes}m ${seconds}s`;
+                                } else if (minutes > 0) {
+                                    durationStr = `${minutes}m ${seconds}s`;
+                                } else {
+                                    durationStr = `${seconds}s`;
+                                }
+                                document.getElementById('total-time-display').textContent = durationStr;
+                            }
+                        } else {
+                            document.getElementById('time-info-final').style.display = 'none';
+                        }
+                        
                         // Update download button if completed
                         if (data.status === 'completed' && data.output_file) {
                             const downloadSection = document.getElementById('download-section');
