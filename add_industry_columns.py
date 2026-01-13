@@ -829,12 +829,31 @@ def process_csv_file(
             print(f"❌ {error_msg}")
             return {"success": False, "error": error_msg}
         
+        # Calculate total processing time
+        end_time = datetime.now()
+        total_duration = end_time - start_time
+        total_seconds = total_duration.total_seconds()
+        
+        # Format duration nicely
+        hours = int(total_seconds // 3600)
+        minutes = int((total_seconds % 3600) // 60)
+        seconds = int(total_seconds % 60)
+        
+        if hours > 0:
+            duration_str = f"{hours}h {minutes}m {seconds}s"
+        elif minutes > 0:
+            duration_str = f"{minutes}m {seconds}s"
+        else:
+            duration_str = f"{seconds}s"
+        
         # Final summary
         print()
         print("=" * 80)
         print("PROCESSING COMPLETE")
         print("=" * 80)
-        print(f"End time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        print(f"Start time: {start_time.strftime('%Y-%m-%d %H:%M:%S')}")
+        print(f"End time: {end_time.strftime('%Y-%m-%d %H:%M:%S')}")
+        print(f"⏱️  Total Processing Time: {duration_str} ({total_seconds:.1f} seconds)")
         print(f"Total rows processed: {processed_rows}/{len(df)}")
         print(f"Rows with errors: {len(error_rows)}")
         if error_rows:
@@ -857,6 +876,14 @@ def process_csv_file(
         print(f"   Total Tokens: {total_prompt_tokens + total_completion_tokens:,}")
         avg_tokens = (total_prompt_tokens + total_completion_tokens) / processed_rows if processed_rows > 0 else 0
         print(f"   Average Tokens per Row: {avg_tokens:.0f}")
+        print()
+        print("⚡ PERFORMANCE:")
+        if processed_rows > 0 and total_seconds > 0:
+            rows_per_second = processed_rows / total_seconds
+            rows_per_minute = rows_per_second * 60
+            print(f"   Processing Speed: {rows_per_second:.2f} rows/second ({rows_per_minute:.1f} rows/minute)")
+            avg_time_per_row = total_seconds / processed_rows
+            print(f"   Average Time per Row: {avg_time_per_row:.2f} seconds")
         print("=" * 80)
         
         return {
@@ -864,7 +891,9 @@ def process_csv_file(
             "total_rows": total_rows,
             "processed_rows": processed_rows,
             "error_rows": len(error_rows),
-            "total_cost": total_cost
+            "total_cost": total_cost,
+            "total_time_seconds": total_seconds,
+            "duration_str": duration_str
         }
         
     except Exception as e:

@@ -52,7 +52,9 @@ processing_status = {
     "eta": "",
     "avg_cost_per_row": 0.0,
     "total_tokens": 0,
-    "success_rate": 0.0
+    "success_rate": 0.0,
+    "total_time_seconds": 0,
+    "duration_str": ""
 }
 
 processing_thread = None
@@ -159,6 +161,8 @@ def run_processing(input_file, output_file, config):
             processing_status["error_rows"] = result.get("error_rows", 0)
             processing_status["total_cost"] = result.get("total_cost", 0.0)
             processing_status["end_time"] = datetime.now().isoformat()
+            processing_status["total_time_seconds"] = result.get("total_time_seconds", 0)
+            processing_status["duration_str"] = result.get("duration_str", "0s")
             # Ensure output_file is set for download
             if not processing_status.get("output_file"):
                 processing_status["output_file"] = output_file

@@ -85,6 +85,10 @@
                     <span class="label" style="margin-left: 20px;">Total Tokens:</span>
                     <span class="value" id="total-tokens">0</span>
                 </div>
+                <div class="status-item" id="time-info-final" style="display: none;">
+                    <span class="label">⏱️ Total Time:</span>
+                    <span class="value" id="total-time-display">{{ status.duration_str|default("-") }}</span>
+                </div>
             </div>
             <div class="download-section" id="download-section" style="display: none;">
                 <a href="#" id="download-link" class="btn btn-download">
