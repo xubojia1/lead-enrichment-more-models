@@ -27,6 +27,7 @@ app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0  # Don't cache uploaded files
 UPLOAD_FOLDER = 'uploads'
 PROCESSED_FOLDER = 'processed'
 CONFIG_FILE = 'config.json'
+MODELS_CONFIG_FILE = 'models_config.json'
 ALLOWED_EXTENSIONS = {'csv'}
 
 # Create necessary directories
@@ -91,6 +92,42 @@ def save_config(config):
     current_config = config
     with open(CONFIG_FILE, 'w') as f:
         json.dump(config, f, indent=2)
+
+
+def load_models_config():
+    """Load models configuration from file, sorted by cost-effectiveness."""
+    if os.path.exists(MODELS_CONFIG_FILE):
+        try:
+            with open(MODELS_CONFIG_FILE, 'r') as f:
+                config = json.load(f)
+                models = config.get("models", [])
+                
+                # Sort by estimated cost per 1K rows (assuming ~500 input + ~50 output tokens per row)
+                # This gives a good approximation of cost-effectiveness
+                def estimate_cost_per_1k(model):
+                    pricing = model.get("pricing", {})
+                    input_price = pricing.get("input_per_1m", 0.15)
+                    output_price = pricing.get("output_per_1m", 0.60)
+                    # Estimate: 500 input tokens + 50 output tokens per row
+                    cost_per_1k = ((500 * 1000 / 1_000_000) * input_price) + ((50 * 1000 / 1_000_000) * output_price)
+                    return cost_per_1k
+                
+                models.sort(key=estimate_cost_per_1k)
+                config["models"] = models
+                return config
+        except Exception as e:
+            print(f"Error loading models config: {e}")
+            return {"models": []}
+    return {"models": []}
+
+
+def get_model_info(model_id):
+    """Get pricing and info for a specific model."""
+    models_config = load_models_config()
+    for model in models_config.get("models", []):
+        if model.get("id") == model_id:
+            return model
+    return None
 
 
 def allowed_file(filename):
@@ -187,7 +224,8 @@ def run_processing(input_file, output_file, config):
 def index():
     """Main page with upload and configuration form."""
     config = load_config()
-    return render_template('index.html', config=config, status=processing_status)
+    models_config = load_models_config()
+    return render_template('index.html', config=config, status=processing_status, models_config=models_config)
 
 
 @app.route('/upload', methods=['POST'])
@@ -695,6 +733,13 @@ def list_files():
         "uploaded": uploaded_files,
         "processed": processed_files
     })
+
+
+@app.route('/api/models')
+def get_models():
+    """Get list of available models with pricing."""
+    models_config = load_models_config()
+    return jsonify(models_config)
 
 
 @app.errorhandler(413)

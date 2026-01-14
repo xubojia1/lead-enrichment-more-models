@@ -1,0 +1,184 @@
+{
+  "models": [
+    {
+      "id": "openai/gpt-4o-mini",
+      "name": "GPT-4o Mini",
+      "provider": "OpenAI",
+      "pricing": {
+        "input_per_1m": 0.15,
+        "output_per_1m": 0.60
+      },
+      "context_window": 128000,
+      "speed": "fast",
+      "quality": "high",
+      "best_for": "Cost-effective general purpose processing",
+      "rate_limit": "High",
+      "notes": "Current default model - excellent balance of cost and quality"
+    },
+    {
+      "id": "openai/gpt-4o",
+      "name": "GPT-4o",
+      "provider": "OpenAI",
+      "pricing": {
+        "input_per_1m": 2.50,
+        "output_per_1m": 10.00
+      },
+      "context_window": 128000,
+      "speed": "medium",
+      "quality": "very_high",
+      "best_for": "Highest quality results when cost is less important",
+      "rate_limit": "High",
+      "notes": "Premium model with superior accuracy"
+    },
+    {
+      "id": "openai/gpt-3.5-turbo",
+      "name": "GPT-3.5 Turbo",
+      "provider": "OpenAI",
+      "pricing": {
+        "input_per_1m": 0.50,
+        "output_per_1m": 1.50
+      },
+      "context_window": 16385,
+      "speed": "very_fast",
+      "quality": "medium",
+      "best_for": "Fast processing with moderate quality",
+      "rate_limit": "Very High",
+      "notes": "Older model, still reliable but less capable than GPT-4o"
+    },
+    {
+      "id": "anthropic/claude-3-haiku",
+      "name": "Claude 3 Haiku",
+      "provider": "Anthropic",
+      "pricing": {
+        "input_per_1m": 0.25,
+        "output_per_1m": 1.25
+      },
+      "context_window": 200000,
+      "speed": "very_fast",
+      "quality": "high",
+      "best_for": "Fast, cost-effective processing with good quality",
+      "rate_limit": "Very High",
+      "notes": "Excellent speed-to-cost ratio, great for bulk processing"
+    },
+    {
+      "id": "anthropic/claude-3-sonnet",
+      "name": "Claude 3 Sonnet",
+      "provider": "Anthropic",
+      "pricing": {
+        "input_per_1m": 3.00,
+        "output_per_1m": 15.00
+      },
+      "context_window": 200000,
+      "speed": "medium",
+      "quality": "very_high",
+      "best_for": "High-quality results with large context needs",
+      "rate_limit": "High",
+      "notes": "Premium Anthropic model with excellent reasoning"
+    },
+    {
+      "id": "google/gemini-2.0-flash-exp",
+      "name": "Gemini 2.0 Flash",
+      "provider": "Google",
+      "pricing": {
+        "input_per_1m": 0.075,
+        "output_per_1m": 0.30
+      },
+      "context_window": 1000000,
+      "speed": "very_fast",
+      "quality": "high",
+      "best_for": "Ultra-cheap bulk processing with good quality",
+      "rate_limit": "High",
+      "notes": "One of the cheapest options, excellent for high-volume processing"
+    },
+    {
+      "id": "google/gemini-pro-1.5",
+      "name": "Gemini Pro 1.5",
+      "provider": "Google",
+      "pricing": {
+        "input_per_1m": 1.25,
+        "output_per_1m": 5.00
+      },
+      "context_window": 2000000,
+      "speed": "medium",
+      "quality": "very_high",
+      "best_for": "Very long context processing",
+      "rate_limit": "High",
+      "notes": "Massive context window, great for complex documents"
+    },
+    {
+      "id": "deepseek/deepseek-chat",
+      "name": "DeepSeek Chat",
+      "provider": "DeepSeek",
+      "pricing": {
+        "input_per_1m": 0.14,
+        "output_per_1m": 0.28
+      },
+      "context_window": 64000,
+      "speed": "fast",
+      "quality": "high",
+      "best_for": "Cost-effective processing with good quality",
+      "rate_limit": "High",
+      "notes": "Very competitive pricing, good quality output"
+    },
+    {
+      "id": "meta-llama/llama-3.1-8b-instruct",
+      "name": "Llama 3.1 8B",
+      "provider": "Meta",
+      "pricing": {
+        "input_per_1m": 0.05,
+        "output_per_1m": 0.15
+      },
+      "context_window": 128000,
+      "speed": "very_fast",
+      "quality": "medium",
+      "best_for": "Ultra-cheap bulk processing",
+      "rate_limit": "Very High",
+      "notes": "One of the cheapest options, good for high-volume simple tasks"
+    },
+    {
+      "id": "meta-llama/llama-3.1-70b-instruct",
+      "name": "Llama 3.1 70B",
+      "provider": "Meta",
+      "pricing": {
+        "input_per_1m": 0.59,
+        "output_per_1m": 0.79
+      },
+      "context_window": 128000,
+      "speed": "medium",
+      "quality": "high",
+      "best_for": "Better quality at reasonable cost",
+      "rate_limit": "High",
+      "notes": "Good balance between cost and quality for larger models"
+    },
+    {
+      "id": "groq/llama-3.1-70b-versatile",
+      "name": "Llama 3.1 70B (Groq)",
+      "provider": "Groq",
+      "pricing": {
+        "input_per_1m": 0.59,
+        "output_per_1m": 0.79
+      },
+      "context_window": 128000,
+      "speed": "very_fast",
+      "quality": "high",
+      "best_for": "Ultra-fast processing with good quality",
+      "rate_limit": "Very High",
+      "notes": "Groq provides extremely fast inference speeds (800+ tokens/sec)"
+    },
+    {
+      "id": "qwen/qwen-2.5-72b-instruct",
+      "name": "Qwen 2.5 72B",
+      "provider": "Qwen",
+      "pricing": {
+        "input_per_1m": 0.55,
+        "output_per_1m": 0.55
+      },
+      "context_window": 32768,
+      "speed": "medium",
+      "quality": "high",
+      "best_for": "Cost-effective high-quality processing",
+      "rate_limit": "High",
+      "notes": "Good quality at competitive pricing"
+    }
+  ]
+}

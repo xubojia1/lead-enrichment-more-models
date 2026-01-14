@@ -16,6 +16,9 @@ from typing import Tuple, Optional, Dict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import threading
 
+# Models configuration file
+MODELS_CONFIG_FILE = os.path.join(os.path.dirname(__file__), 'models_config.json')
+
 # ==============================
 # CONFIGURATION
 # ==============================
@@ -36,6 +39,42 @@ MAX_WORKERS = int(os.getenv("MAX_WORKERS", "5"))  # Number of concurrent API req
 
 # Module-level flag for debug printing
 _debug_printed = False
+
+# Cache for model pricing
+_model_pricing_cache = {}
+
+
+def load_model_pricing(model_id: str) -> Tuple[float, float]:
+    """
+    Load pricing for a specific model from models_config.json.
+    Returns (input_cost_per_1m, output_cost_per_1m) tuple.
+    Falls back to default pricing if model not found.
+    """
+    global _model_pricing_cache
+    
+    # Check cache first
+    if model_id in _model_pricing_cache:
+        return _model_pricing_cache[model_id]
+    
+    # Load models config
+    if os.path.exists(MODELS_CONFIG_FILE):
+        try:
+            with open(MODELS_CONFIG_FILE, 'r') as f:
+                models_config = json.load(f)
+                for model in models_config.get("models", []):
+                    if model.get("id") == model_id:
+                        pricing = model.get("pricing", {})
+                        input_cost = pricing.get("input_per_1m", 0.15)
+                        output_cost = pricing.get("output_per_1m", 0.60)
+                        _model_pricing_cache[model_id] = (input_cost, output_cost)
+                        return input_cost, output_cost
+        except Exception as e:
+            print(f"    ⚠️  Warning: Could not load model pricing: {e}")
+    
+    # Default fallback pricing (GPT-4o Mini)
+    default_pricing = (0.15, 0.60)
+    _model_pricing_cache[model_id] = default_pricing
+    return default_pricing
 
 # Industry categories list for the prompt
 INDUSTRY_CATEGORIES = """Accounting & Bookkeeping
@@ -250,11 +289,9 @@ def call_openrouter_api(prompt: str, api_key: str, model: str) -> Tuple[Optional
                 except:
                     pass
         
-        # Fallback: calculate based on standard rates if cost not provided
-        # For gpt-4o-mini: $0.15 per 1M input tokens, $0.60 per 1M output tokens
+        # Fallback: calculate based on model-specific rates if cost not provided
         if cost is None:
-            input_cost_per_1m = 0.15  # Adjust based on model
-            output_cost_per_1m = 0.60  # Adjust based on model
+            input_cost_per_1m, output_cost_per_1m = load_model_pricing(model)
             
             cost = (
                 (prompt_tokens / 1_000_000) * input_cost_per_1m +
@@ -353,11 +390,10 @@ def get_combined_industries(company_description: str, api_key: str, model: str) 
             cost = usage.get("cost", None)
             
             if cost is None:
-                # Calculate cost
+                # Calculate cost using model-specific pricing
                 prompt_tokens = usage.get("prompt_tokens", 0)
                 completion_tokens = usage.get("completion_tokens", 0)
-                input_cost_per_1m = 0.15
-                output_cost_per_1m = 0.60
+                input_cost_per_1m, output_cost_per_1m = load_model_pricing(model)
                 cost = (
                     (prompt_tokens / 1_000_000) * input_cost_per_1m +
                     (completion_tokens / 1_000_000) * output_cost_per_1m

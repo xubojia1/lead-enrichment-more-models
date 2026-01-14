@@ -374,6 +374,34 @@ header p {
     margin-top: 20px;
 }
 
+/* Model Comparison Table */
+#model-comparison-table {
+    margin-top: 10px;
+}
+
+#model-comparison-table th {
+    font-weight: 600;
+    color: #333;
+    background: rgba(102, 126, 234, 0.1) !important;
+}
+
+#model-comparison-table td {
+    color: #555;
+}
+
+.model-row:hover {
+    background: rgba(102, 126, 234, 0.15) !important;
+    transition: background 0.2s;
+}
+
+#model-comparison-table details summary {
+    user-select: none;
+}
+
+#model-comparison-table details summary:hover {
+    background: rgba(255,255,255,0.1);
+}
+
 /* Responsive */
 @media (max-width: 768px) {
     header h1 {
@@ -392,5 +420,14 @@ header p {
     .progress-bar {
         width: 100%;
         min-width: 100%;
+    }
+    
+    #model-comparison-table {
+        font-size: 0.8em;
+    }
+    
+    #model-comparison-table th,
+    #model-comparison-table td {
+        padding: 8px 5px;
     }
 }

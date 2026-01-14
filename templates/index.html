@@ -420,11 +420,94 @@
                 <div class="form-group">
                     <label for="model">AI Model</label>
                     <select id="model" name="model">
-                        <option value="openai/gpt-4o-mini" {% if config.model == 'openai/gpt-4o-mini' %}selected{% endif %}>GPT-4o Mini (Cost-effective)</option>
-                        <option value="openai/gpt-4o" {% if config.model == 'openai/gpt-4o' %}selected{% endif %}>GPT-4o (Higher quality)</option>
-                        <option value="openai/gpt-3.5-turbo" {% if config.model == 'openai/gpt-3.5-turbo' %}selected{% endif %}>GPT-3.5 Turbo</option>
-                        <option value="anthropic/claude-3-haiku" {% if config.model == 'anthropic/claude-3-haiku' %}selected{% endif %}>Claude 3 Haiku</option>
+                        {% if models_config and models_config.models %}
+                            {% for model in models_config.models %}
+                                <option value="{{ model.id }}" 
+                                        {% if config.model == model.id %}selected{% endif %}
+                                        data-input-price="{{ model.pricing.input_per_1m }}"
+                                        data-output-price="{{ model.pricing.output_per_1m }}">
+                                    {{ model.name }} ({{ model.provider }}) - ${{ "%.3f"|format(model.pricing.input_per_1m) }}/1M input, ${{ "%.3f"|format(model.pricing.output_per_1m) }}/1M output
+                                </option>
+                            {% endfor %}
+                        {% else %}
+                            <option value="openai/gpt-4o-mini" {% if config.model == 'openai/gpt-4o-mini' %}selected{% endif %}>GPT-4o Mini (Cost-effective)</option>
+                            <option value="openai/gpt-4o" {% if config.model == 'openai/gpt-4o' %}selected{% endif %}>GPT-4o (Higher quality)</option>
+                            <option value="openai/gpt-3.5-turbo" {% if config.model == 'openai/gpt-3.5-turbo' %}selected{% endif %}>GPT-3.5 Turbo</option>
+                            <option value="anthropic/claude-3-haiku" {% if config.model == 'anthropic/claude-3-haiku' %}selected{% endif %}>Claude 3 Haiku</option>
+                        {% endif %}
                     </select>
+                    <small id="model-info">Select a model to see details</small>
+                </div>
+                
+                <!-- Model Comparison Table -->
+                <div class="form-group" style="margin-top: 20px;">
+                    <details style="cursor: pointer;">
+                        <summary style="font-weight: bold; font-size: 1.1em; margin-bottom: 10px; padding: 10px; background: rgba(255,255,255,0.05); border-radius: 8px;">
+                            💰 Model Comparison & Pricing
+                        </summary>
+                        <div style="overflow-x: auto; margin-top: 15px;">
+                            <table id="model-comparison-table" style="width: 100%; border-collapse: collapse; font-size: 0.9em;">
+                                <thead>
+                                    <tr style="background: rgba(255,255,255,0.1);">
+                                        <th style="padding: 10px; text-align: left; border: 1px solid rgba(255,255,255,0.2);">Model</th>
+                                        <th style="padding: 10px; text-align: left; border: 1px solid rgba(255,255,255,0.2);">Provider</th>
+                                        <th style="padding: 10px; text-align: right; border: 1px solid rgba(255,255,255,0.2);">Input ($/1M)</th>
+                                        <th style="padding: 10px; text-align: right; border: 1px solid rgba(255,255,255,0.2);">Output ($/1M)</th>
+                                        <th style="padding: 10px; text-align: right; border: 1px solid rgba(255,255,255,0.2);">Est. Cost/1K rows*</th>
+                                        <th style="padding: 10px; text-align: center; border: 1px solid rgba(255,255,255,0.2);">Speed</th>
+                                        <th style="padding: 10px; text-align: center; border: 1px solid rgba(255,255,255,0.2);">Quality</th>
+                                        <th style="padding: 10px; text-align: left; border: 1px solid rgba(255,255,255,0.2);">Best For</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% if models_config and models_config.models %}
+                                        {% for model in models_config.models %}
+                                            {% set is_selected = config.model == model.id %}
+                                            <tr style="background: {% if is_selected %}rgba(102, 126, 234, 0.3){% else %}rgba(255,255,255,0.05){% endif %}; cursor: pointer;"
+                                                onclick="document.getElementById('model').value='{{ model.id }}'; updateModelInfo();"
+                                                class="model-row">
+                                                <td style="padding: 10px; border: 1px solid rgba(255,255,255,0.2); font-weight: {% if is_selected %}bold{% else %}normal{% endif %};">
+                                                    {{ model.name }}
+                                                    {% if is_selected %}<span style="color: #4CAF50;">✓</span>{% endif %}
+                                                </td>
+                                                <td style="padding: 10px; border: 1px solid rgba(255,255,255,0.2);">{{ model.provider }}</td>
+                                                <td style="padding: 10px; border: 1px solid rgba(255,255,255,0.2); text-align: right;">${{ "%.3f"|format(model.pricing.input_per_1m) }}</td>
+                                                <td style="padding: 10px; border: 1px solid rgba(255,255,255,0.2); text-align: right;">${{ "%.3f"|format(model.pricing.output_per_1m) }}</td>
+                                                <td style="padding: 10px; border: 1px solid rgba(255,255,255,0.2); text-align: right; font-weight: bold;">
+                                                    $<span class="est-cost-1k">-</span>
+                                                </td>
+                                                <td style="padding: 10px; border: 1px solid rgba(255,255,255,0.2); text-align: center;">
+                                                    {% if model.speed == 'very_fast' %}⚡⚡⚡
+                                                    {% elif model.speed == 'fast' %}⚡⚡
+                                                    {% elif model.speed == 'medium' %}⚡
+                                                    {% else %}-
+                                                    {% endif %}
+                                                </td>
+                                                <td style="padding: 10px; border: 1px solid rgba(255,255,255,0.2); text-align: center;">
+                                                    {% if model.quality == 'very_high' %}⭐⭐⭐⭐⭐
+                                                    {% elif model.quality == 'high' %}⭐⭐⭐⭐
+                                                    {% elif model.quality == 'medium' %}⭐⭐⭐
+                                                    {% else %}⭐⭐
+                                                    {% endif %}
+                                                </td>
+                                                <td style="padding: 10px; border: 1px solid rgba(255,255,255,0.2); font-size: 0.85em;">{{ model.best_for }}</td>
+                                            </tr>
+                                        {% endfor %}
+                                    {% else %}
+                                        <tr>
+                                            <td colspan="8" style="padding: 20px; text-align: center; color: #999;">
+                                                Model configuration not available. Using default models.
+                                            </td>
+                                        </tr>
+                                    {% endif %}
+                                </tbody>
+                            </table>
+                            <div style="margin-top: 10px; font-size: 0.85em; color: #999; font-style: italic;">
+                                * Estimated cost per 1,000 rows assumes ~500 input tokens and ~50 output tokens per row (typical for industry classification).
+                                Click a row to select that model. Models are sorted by cost-effectiveness.
+                            </div>
+                        </div>
+                    </details>
                 </div>
 
                 <div class="form-row">
@@ -515,6 +598,78 @@
                 </ul>
             </div>
         </div>
+
+        <!-- Model Selection and Cost Calculation -->
+        <script>
+            // Estimate cost per 1K rows (assuming ~500 input tokens and ~50 output tokens per row)
+            const EST_INPUT_TOKENS_PER_ROW = 500;
+            const EST_OUTPUT_TOKENS_PER_ROW = 50;
+            const EST_ROWS_FOR_CALC = 1000;
+            
+            function calculateEstCostPer1K(inputPrice, outputPrice) {
+                const inputCost = (EST_INPUT_TOKENS_PER_ROW * EST_ROWS_FOR_CALC / 1000000) * inputPrice;
+                const outputCost = (EST_OUTPUT_TOKENS_PER_ROW * EST_ROWS_FOR_CALC / 1000000) * outputPrice;
+                return inputCost + outputCost;
+            }
+            
+            function updateModelInfo() {
+                const modelSelect = document.getElementById('model');
+                const selectedOption = modelSelect.options[modelSelect.selectedIndex];
+                const modelInfo = document.getElementById('model-info');
+                
+                if (selectedOption && selectedOption.dataset.inputPrice) {
+                    const inputPrice = parseFloat(selectedOption.dataset.inputPrice);
+                    const outputPrice = parseFloat(selectedOption.dataset.outputPrice);
+                    const estCost = calculateEstCostPer1K(inputPrice, outputPrice);
+                    
+                    modelInfo.textContent = `Pricing: $${inputPrice.toFixed(3)}/1M input, $${outputPrice.toFixed(3)}/1M output | Est. cost per 1K rows: ~$${estCost.toFixed(4)}`;
+                } else {
+                    modelInfo.textContent = 'Select a model to see details';
+                }
+                
+                // Update selected row highlight
+                document.querySelectorAll('.model-row').forEach(row => {
+                    row.style.background = 'rgba(255,255,255,0.05)';
+                    row.style.fontWeight = 'normal';
+                });
+                
+                const selectedRow = document.querySelector(`.model-row[onclick*="${modelSelect.value}"]`);
+                if (selectedRow) {
+                    selectedRow.style.background = 'rgba(102, 126, 234, 0.3)';
+                    selectedRow.style.fontWeight = 'bold';
+                }
+            }
+            
+            // Calculate and display estimated costs for all models
+            function updateAllEstCosts() {
+                document.querySelectorAll('.model-row').forEach(row => {
+                    const rowModelId = row.getAttribute('onclick').match(/'([^']+)'/)[1];
+                    const modelSelect = document.getElementById('model');
+                    const option = Array.from(modelSelect.options).find(opt => opt.value === rowModelId);
+                    
+                    if (option && option.dataset.inputPrice) {
+                        const inputPrice = parseFloat(option.dataset.inputPrice);
+                        const outputPrice = parseFloat(option.dataset.outputPrice);
+                        const estCost = calculateEstCostPer1K(inputPrice, outputPrice);
+                        
+                        const costCell = row.querySelector('.est-cost-1k');
+                        if (costCell) {
+                            costCell.textContent = estCost.toFixed(4);
+                        }
+                    }
+                });
+            }
+            
+            // Initialize on page load
+            document.addEventListener('DOMContentLoaded', function() {
+                const modelSelect = document.getElementById('model');
+                if (modelSelect) {
+                    modelSelect.addEventListener('change', updateModelInfo);
+                    updateModelInfo();
+                    updateAllEstCosts();
+                }
+            });
+        </script>
 
         <!-- Real-time status updates via AJAX -->
         <script>
